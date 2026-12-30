@@ -1,11 +1,13 @@
 """Run the tank acceptance flow without requiring Unreal."""
-import tempfile
-from driver import Host, ROOT
+from pathlib import Path
+import socket
 import sys
+import tempfile
+
+from driver import Host, ROOT
 
 sys.path.insert(0, str(ROOT / "examples"))
 from smoke import Runtime, fixture
-import socket
 
 
 class TankPeer(Runtime):
@@ -27,7 +29,8 @@ class TankPeer(Runtime):
         self.send("ready", ref=self.read("end")["id"])
         self.send("acquire", group="valve-1", rev=begin["rev"])
         self.grant = self.read("grant")
-        assert self.grant["properties"]["tank-1"]["valve_actual_open"] is False
+        assert self.grant["properties"] == {
+            "tank-1": {"valve_actual_open": self.fields["valve_actual_open"]}}
 
     def sample(self, grant, valve):
         self.send("sample", group="valve-1", token=grant["token"], seq=1,
@@ -35,31 +38,63 @@ class TankPeer(Runtime):
                   properties={"tank-1": {"valve_actual_open": valve}})
 
 
+def disconnect_open(host):
+    first = TankPeer(host)
+    assert first.fields == {"fuel_liters": 80, "valve_requested_open": False,
+                            "valve_actual_open": False}
+    assert host.ask("open_valve") == {"requested": True}
+    fields = first.read("put")["entity"]["fields"]
+    assert fields["fuel_liters"] == 60 and fields["valve_requested_open"]
+    first.sample(first.grant, True)
+    host.until(lambda s: s["tank"]["valve_actual_open"])
+    first.close()
+    disconnected = host.until(lambda s: not s["connected"])
+    assert disconnected["tank_seq"] == 1
+    return first.grant
+
+
+def crash_during_edit(host, phase):
+    with host:
+        old = disconnect_open(host)
+        # Stop inside the host adapter while the old motion lease is reserved.
+        Path(str(host.path) + "." + phase).touch()
+        assert host.ask("fallback") == {"paused": phase}
+        host.kill()
+
+    with host:
+        expected = ({"fuel_liters": 60, "valve_requested_open": True, "valve_actual_open": True}
+                    if phase == "before" else
+                    {"fuel_liters": 45, "valve_requested_open": False, "valve_actual_open": False})
+        state = host.ask()
+        assert state["tank_seq"] == 0 and state["tank"] == expected, state
+        second = TankPeer(host)
+        assert second.fields == expected and second.grant["token"] != old["token"]
+        second.sample(old, not expected["valve_actual_open"])
+        assert second.read("error")["reason"] == "invalid_grant"
+        assert host.ask()["tank"] == expected
+        second.close()
+    print(f"PASS host killed {phase} offline edit commit, consistent snapshot and fresh grant")
+
+
 def run():
     with tempfile.TemporaryDirectory() as folder, Host(folder, tank=True) as host:
-        first = TankPeer(host)
-        assert first.fields["fuel_liters"] == 80
-        host.ask("open_valve")
-        fields = first.read("put")["entity"]["fields"]
-        assert fields["fuel_liters"] == 60 and fields["valve_requested_open"]
-        first.sample(first.grant, True)
-        host.until(lambda s: s["tank"]["valve_actual_open"])
-        first.close()
-        disconnected = host.until(lambda s: not s["connected"])
-        assert disconnected["tank_seq"] == 1
+        old = disconnect_open(host)
         assert host.ask("fallback") == {"closed": True}
         assert host.ask()["tank"]["valve_actual_open"] is False
         host.until(lambda s: s["tank_seq"] == 0)
         second = TankPeer(host)
         assert second.fields == {"fuel_liters": 45, "valve_requested_open": False,
                                  "valve_actual_open": False}
-        second.sample(first.grant, True)
+        second.sample(old, True)
         assert second.read("error")["reason"] == "invalid_grant"
         assert host.ask()["tank"]["valve_actual_open"] is False
         second.sample(second.grant, True)
         host.until(lambda s: s["tank"]["valve_actual_open"])
         second.close()
     print("PASS valve handoff, disconnected host edits, rebind and stale grant rejection")
+    for phase in ("before", "after"):
+        with tempfile.TemporaryDirectory() as folder:
+            crash_during_edit(Host(folder, tank=True), phase)
 
 
 if __name__ == "__main__":
