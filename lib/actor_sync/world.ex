@@ -1,7 +1,7 @@
 defmodule ActorSync.World do
   use GenServer
   import ActorSync.Motion
-  alias ActorSync.Fields
+  alias ActorSync.{Fields, Listener}
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: opts[:name])
   defp uid, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
   defp now(%{rate: rate} = s) when rate == 1, do: s.clock.()
@@ -98,9 +98,19 @@ defmodule ActorSync.World do
     true =
       s.heartbeat > 0 and s.lease >= 3 * s.heartbeat and s.interval > 0 and s.interval < s.lease
 
-    s = Map.put(s, :d, d)
-    Process.send_after(self(), :tick, 50)
-    {:ok, recover(save(s, d), :restart)}
+    # Fail before the first save or grant recovery, even for an empty world.
+    bytes = max_welcome_bytes(s)
+    limit = Listener.max_line()
+
+    if bytes > limit do
+      {:stop,
+       {:welcome_too_large,
+        [bytes: bytes, limit: limit, hint: "reduce registered types or field names"]}}
+    else
+      s = Map.put(s, :d, d)
+      Process.send_after(self(), :tick, 50)
+      {:ok, recover(save(s, d), :restart)}
+    end
   end
 
   defp child?(e), do: Map.has_key?(e, "parent_id")
@@ -239,6 +249,28 @@ defmodule ActorSync.World do
 
   defp versions(s), do: Map.new(s.types, fn {k, v} -> {k, v.version} end)
 
+  defp welcome(s, ref, at) do
+    envelope(s, "welcome", %{
+      "ref" => ref,
+      "lease" => s.lease,
+      "heartbeat" => s.heartbeat,
+      "interval" => s.interval,
+      "at" => at,
+      "schemas" => versions(s),
+      "field_bindings" => Fields.manifest(s.types),
+      "max_line" => Listener.max_line(),
+      "poses" => s.poses
+    })
+  end
+
+  defp max_welcome_bytes(s) do
+    # An opaque 128-byte hello ID may require six JSON bytes per byte.
+    # Reserve the widest protocol timestamp and boolean and include the LF.
+    ref = :binary.copy(<<0>>, 128)
+    packet = welcome(%{s | session: uid(), poses: false}, ref, 9_007_199_254_740_991)
+    IO.iodata_length([JSON.encode_to_iodata!(packet), "\n"])
+  end
+
   def handle_call(:listener, _, s), do: {:reply, s.listener, s}
 
   def handle_call({:outcome, id}, _, s), do: {:reply, Map.fetch(s.d.commands, id), s}
@@ -327,18 +359,7 @@ defmodule ActorSync.World do
               next_pose: mono(s)
           }
 
-          push(a, "welcome", %{
-            "ref" => m["id"],
-            "lease" => s.lease,
-            "heartbeat" => s.heartbeat,
-            "interval" => s.interval,
-            "at" => now(s),
-            "schemas" => versions(s),
-            "field_bindings" => Fields.manifest(s.types),
-            "max_line" => 65536,
-            "poses" => a.poses
-          })
-
+          write(pid, welcome(a, m["id"], now(s)))
           snapshot(a)
         else
           check(pid == s.peer and m["session"] == s.session, :session)

@@ -1,5 +1,7 @@
 defmodule ActorSync.Listener do
   use GenServer
+  @max_line 65_536
+  def max_line, do: @max_line
 
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
@@ -9,8 +11,8 @@ defmodule ActorSync.Listener do
         :binary,
         ip: {127, 0, 0, 1},
         packet: :line,
-        buffer: 65536,
-        packet_size: 65536,
+        buffer: @max_line,
+        packet_size: @max_line,
         active: false,
         reuseaddr: true,
         nodelay: true,
@@ -78,14 +80,14 @@ defmodule ActorSync.Listener do
             "\n"
           ]
 
-          if IO.iodata_length(packet) > 65536 or :gen_tcp.send(socket, packet) != :ok,
+          if IO.iodata_length(packet) > @max_line or :gen_tcp.send(socket, packet) != :ok,
             do: exit(:normal)
         end)
 
         loop(socket, name, start, count, :infinity)
 
       {:write, packet} ->
-        if IO.iodata_length(packet) <= 65536 and :gen_tcp.send(socket, packet) == :ok,
+        if IO.iodata_length(packet) <= @max_line and :gen_tcp.send(socket, packet) == :ok,
           do: loop(socket, name, start, count, timeout)
 
       _ ->

@@ -2,6 +2,8 @@
 
 Target Elixir 1.18 / OTP 27 and Unreal 5.5 desktop. Use one ordered stream per world. UTF-8 JSON lines fit OTP JSON and Unreal Json without a dependency or a custom WebSocket stack. TCP head-of-line blocking is a cost. Bound line size to 65536 bytes including LF, cap queued messages and reconnect on gaps. See benchmarks for sizing. Only explicit local development or the loopback ends of a mutually authenticated TLS tunnel may carry plaintext. Never expose the port publicly.
 
+Before saving or recovering any world state the server encodes a worst-case welcome for the entire registered catalog. This includes the envelope, versions, field manifest, a maximally escaped 128-byte hello reference, the widest protocol timestamp, poses=false and LF. A line of exactly 65,536 bytes is valid. A larger one stops startup with `welcome_too_large`, the byte count and limit. Reduce the catalog or shorten names. Hiding entities leaves the manifest unchanged. Wire v1 has no multipart manifest.
+
 Every object has v (1), kind, world, session (empty in hello), id (opaque message ID). Responses use ref for correlation. IDs are case sensitive strings, 1–128 bytes. Use integral JSON numbers in [0,2^53-1], UTC Unix milliseconds for simulation time (at), monotonic durations locally. Ignore extra envelope keys. Reject incompatible versions or required schemas. Add optional fields within v1, negotiate a new version for changed semantics or units.
 
 ```

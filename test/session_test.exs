@@ -992,4 +992,69 @@ defmodule SessionTest do
       end
     end
   end
+
+  # Keep the visible world at one ship and grow only the negotiated catalog.
+  defp registry(opts, count, padding) do
+    base = opts[:types]
+
+    {types, 0} =
+      Enum.map_reduce(1..count, padding, fn i, remaining ->
+        {fields, rest} =
+          Enum.map_reduce(1..16, remaining, fn j, room ->
+            n = min(100, room)
+            {{"parameter_#{j}" <> String.duplicate("x", n), :double, :elixir}, room - n}
+          end)
+
+        {{"part_#{i}", %{base["vessel"] | fields: fields}}, rest}
+      end)
+
+    Keyword.put(opts, :types, Map.merge(base, Map.new(types)))
+  end
+
+  defp welcome_size(opts) do
+    start_supervised!({ActorSync, opts})
+    c = connect()
+    ref = :binary.copy(<<0>>, 128)
+    schemas = Map.new(opts[:types], fn {k, v} -> {k, v.version} end)
+
+    send_msg(
+      c,
+      "hello",
+      Map.merge(@tank_hello, %{"schemas" => schemas, "id" => ref, "poses" => false})
+    )
+
+    assert {:ok, line} = :gen_tcp.recv(elem(c, 0), 0, 1500)
+    assert %{"kind" => "welcome", "ref" => ^ref, "max_line" => 65536} = JSON.decode!(line)
+    assert read(c, "begin")["count"] == 1
+    assert read(c, "item")["entity"]["entity_id"] == "ship"
+    read(c, "end")
+    :gen_tcp.close(elem(c, 0))
+    stop_supervised!(ActorSync)
+    byte_size(line)
+  end
+
+  @tag :catalog
+  test "welcome preflight includes versions, escaped ref, envelope and LF", %{
+    opts: opts,
+    time: t,
+    path: path
+  } do
+    stop_supervised!(ActorSync)
+    Agent.update(t, fn _ -> 9_007_199_254_740_991 end)
+    padding = 65_536 - welcome_size(registry(opts, 75, 0))
+    assert padding > 0
+    assert welcome_size(registry(opts, 75, padding)) == 65_536
+    before = File.read!(path)
+
+    for {count, pad} <- [{75, padding + 1}, {80, 0}] do
+      assert {:error, reason} = start_supervised({ActorSync, registry(opts, count, pad)})
+      error = inspect(reason)
+      assert error =~ "welcome_too_large"
+      assert error =~ "limit: 65536"
+      if count == 75, do: assert(error =~ "bytes: 65537")
+      assert File.read!(path) == before
+    end
+
+    assert welcome_size(registry(opts, 50, 0)) < 65_536
+  end
 end
