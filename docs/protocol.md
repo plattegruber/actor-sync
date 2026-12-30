@@ -30,6 +30,12 @@ Opening the store with a different rate returns `rate_mismatch` before writing. 
 
 Older stores without this mapping initialize it once using the wall clock at first upgraded startup. Prior non-unit elapsed time cannot be reconstructed from a missing origin. If the old reference instants are known, include them in the application storage migration before opening the store. Preserve the complete host state on every save.
 
+## Changing group membership
+
+The Elixir host resolves an omitted group to the existing membership or, for a new physical body, its entity ID. Children inherit the physical parent's group. The store and every transmitted entity carry the resolved string. A group names the set handed off together. Each physical member retains a distinct motion record.
+
+Only the host can regroup a body. Both source and destination must have no outstanding grant. A change commits the body and all its mounted children at one new world revision. A connected runtime receives a complete visible snapshot so it never applies a parent and child with different groups. Acknowledge each end as usual. Only the latest acknowledgement enables acquisition. An acquire racing the change receives `stale_baseline` for the old revision and can retry after the new snapshot. Continue checkpointing unrelated grants during synchronization. A fresh acquisition always issues a new token, even when reusing an earlier group name.
+
 ## Grant capacity
 
 Welcome advertises `max_groups`. This limits simultaneous independent groups, including pending final releases. A group with multiple bodies and attached children consumes one slot. Each acquired group sends one sample per interval. For a 500 message/s connection, the sample budget is the smaller of 400 and the space left after reserving 90 control messages and `ceil(1000 / heartbeat_ms)` pings per second. Divide by `ceil(1000 / interval_ms)` and round down. Clamp the result to 0–128 groups to bound simultaneous queue bursts. A zero limit allows host-only motion.

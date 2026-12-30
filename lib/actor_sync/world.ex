@@ -130,7 +130,15 @@ defmodule ActorSync.World do
         o
       )
 
+    # Adapters can also seed a world directly from load/1.
+    entities = Map.new(d.entities, fn {id, e} -> {id, resolve_group(d.entities, e)} end)
+    d = %{d | entities: entities}
+
     for {id, e} <- d.entities do
+      unless valid_group?(e["group"]) do
+        raise ArgumentError, "stored entity #{id} has invalid group"
+      end
+
       if child?(e) and not valid_child?(d.entities, e) do
         raise ArgumentError, "stored child #{id} has incompatible parent, group or motion"
       end
@@ -173,6 +181,16 @@ defmodule ActorSync.World do
   end
 
   defp child?(e), do: Map.has_key?(e, "parent_id")
+
+  defp valid_group?(group), do: id?(group) and String.valid?(group)
+
+  defp resolve_group(_entities, %{"group" => _} = e), do: e
+
+  defp resolve_group(entities, e) do
+    # Look up the parent directly so load order and reparenting don't matter.
+    id = if child?(e), do: e["parent_id"], else: e["entity_id"]
+    Map.put(e, "group", Map.get(Map.get(entities, id, %{}), "group", id))
+  end
 
   defp valid_child?(entities, e) do
     parent = entities[e["parent_id"]]
@@ -303,7 +321,10 @@ defmodule ActorSync.World do
     )
 
     push(s, "end", %{"rev" => s.d.rev, "id" => tag})
-    %{s | ready: tag}
+    # A second snapshot can overtake the first acknowledgement. Only the
+    # latest end tag opens the barrier. Bound pending tags like the send queue.
+    pending = if is_list(s.ready), do: Enum.take(s.ready, 255), else: []
+    %{s | ready: [tag | pending]}
   end
 
   defp versions(s), do: Map.new(s.types, fn {k, v} -> {k, v.version} end)
@@ -479,6 +500,36 @@ defmodule ActorSync.World do
     local(s, {:put, child |> Map.delete("group") |> Map.put("parent_id", parent_id)})
   end
 
+  defp local(s, {:regroup, id, group}) do
+    body = s.d.entities[id]
+    check(body != nil and not child?(body), :entity)
+    check(valid_group?(group), :group)
+    check(is_nil(s.d.grants[body["group"]]) and is_nil(s.d.grants[group]), :busy)
+
+    if body["group"] == group do
+      s
+    else
+      rev = s.d.rev + 1
+      at = max(now(s), body["motion"]["at"])
+
+      # Advance under the old membership, then publish the body and every
+      # mounted child in one commit. No peer may observe a split family.
+      entities =
+        Enum.reduce(s.d.entities, s.d.entities, fn {key, e}, acc ->
+          if key == id or e["parent_id"] == id do
+            row = advance(s, e, at, :read) |> Map.merge(%{"group" => group, "rev" => rev})
+            check(byte_size(JSON.encode!(row)) < 64000, :oversize)
+            Map.put(acc, key, row)
+          else
+            acc
+          end
+        end)
+
+      a = save(s, %{s.d | rev: rev, entities: entities})
+      if a.peer, do: snapshot(a), else: a
+    end
+  end
+
   defp local(s, {:put, e}) do
     id = e["entity_id"]
     type = s.types[e["type"]]
@@ -486,24 +537,20 @@ defmodule ActorSync.World do
     check(id?(id) and type != nil and is_nil(s.d.deleted[id]), :entity)
     check(old == nil or (old["type"] == e["type"] and child?(old) == child?(e)), :identity)
     check(typed?(e["fields"], type.fields), :values)
+    e = resolve_group(s.d.entities, e)
 
-    e =
-      if child?(e) do
-        check(s.peer == nil or s.attached_fields, :attached_fields_required)
-        child = Map.put_new(e, "group", s.d.entities[e["parent_id"]]["group"])
-        check(valid_child?(s.d.entities, child), :invalid_parent)
+    if child?(e) do
+      check(s.peer == nil or s.attached_fields, :attached_fields_required)
+      check(valid_child?(s.d.entities, e), :invalid_parent)
 
-        if old && old["parent_id"] != child["parent_id"] do
-          check(is_nil(s.d.grants[old["group"]]) and is_nil(s.d.grants[child["group"]]), :busy)
-        end
-
-        child
-      else
-        check(id?(e["group"]), :entity)
-        check(valid?(e["motion"]), :values)
-        check(old == nil or old["group"] == e["group"], :identity)
-        e
+      if old && old["parent_id"] != e["parent_id"] do
+        check(is_nil(s.d.grants[old["group"]]) and is_nil(s.d.grants[e["group"]]), :busy)
       end
+    else
+      check(valid_group?(e["group"]), :entity)
+      check(valid?(e["motion"]), :values)
+      check(old == nil or old["group"] == e["group"], :identity)
+    end
 
     check(old != nil or is_nil(s.d.grants[e["group"]]), :busy)
 
@@ -598,14 +645,14 @@ defmodule ActorSync.World do
   end
 
   defp receive_message(s, m, "ready") do
-    check(is_binary(s.ready) and m["ref"] == s.ready, :baseline)
-    %{s | ready: true}
+    check(is_list(s.ready) and m["ref"] in s.ready, :baseline)
+    if m["ref"] == hd(s.ready), do: %{s | ready: true}, else: s
   end
 
   defp receive_message(s, m, "acquire") do
     group = m["group"]
-    check(s.ready == true and s.rate == 1, :not_ready)
     check(m["rev"] === s.d.rev, :stale_baseline)
+    check(s.ready == true and s.rate == 1, :not_ready)
     check(is_nil(s.d.grants[group]), :busy)
     check(id?(group), :unavailable)
     check(map_size(s.d.grants) < s.max_groups, :capacity)
@@ -751,6 +798,7 @@ defmodule ActorSync.World do
         :error ->
           case s.host.create(s.d, Map.take(m, ["id", "type", "args"])) do
             {:ok, e} ->
+              e = resolve_group(s.d.entities, e)
               target = e["entity_id"]
 
               check(

@@ -78,8 +78,8 @@ defmodule SessionTest do
     read(c, "pong")
   end
 
-  defp grant(c) do
-    send_msg(c, "acquire", %{"group" => "flight", "rev" => ActorSync.status(Demo.World).rev})
+  defp grant(c, group \\ "flight") do
+    send_msg(c, "acquire", %{"group" => group, "rev" => ActorSync.status(Demo.World).rev})
     read(c, "grant")
   end
 
@@ -348,6 +348,10 @@ defmodule SessionTest do
 
     def create(d, %{"type" => "vessel", "args" => args}) when args == %{} do
       {:ok, %{d.entities["ship"] | "entity_id" => "approved", "group" => "new"}}
+    end
+
+    def create(d, %{"type" => "vessel", "args" => %{"independent" => true}}) do
+      {:ok, Map.delete(%{d.entities["ship"] | "entity_id" => "approved"}, "group")}
     end
 
     def create(_, _), do: :deny
@@ -803,6 +807,193 @@ defmodule SessionTest do
   end
 
   @mounted_hello Map.put(@tank_hello, "attached_fields", 1)
+
+  @tag :regroup
+  test "adapter defaults are resolved before interest checks and saved on load", %{
+    opts: opts,
+    path: path
+  } do
+    stop_supervised!(ActorSync)
+    data = Demo.load(path)
+    Demo.save(path, update_in(data, [:entities, "ship"], &Map.delete(&1, "group")))
+    interest = fn e -> e["group"] == e["entity_id"] end
+    start_supervised!({ActorSync, Keyword.merge(opts, host: ApprovingHost, interest: interest)})
+    assert Demo.load(path).entities["ship"]["group"] == "ship"
+    {c, [row]} = ready()
+    assert row["group"] == "ship"
+    send_msg(c, "create", %{"type" => "vessel", "args" => %{"independent" => true}})
+    assert read(c, "put")["entity"]["group"] == "approved"
+    assert read(c, "created")["entity_id"] == "approved"
+  end
+
+  @tag :regroup
+  test "disconnect retains the regroup lock until expiry, then both children move offline", %{
+    time: time,
+    opts: opts,
+    path: path
+  } do
+    add_tank(opts, Demo.Tank.mounted("ship"))
+    :ok = ActorSync.put(Demo.World, %{Demo.Tank.mounted("ship") | "entity_id" => "tank-2"})
+    {c, _} = ready(@mounted_hello)
+    grant(c)
+    :gen_tcp.close(elem(c, 0))
+    for _ <- 1..100, ActorSync.status(Demo.World).connected, do: Process.sleep(5)
+    refute ActorSync.status(Demo.World).connected
+    assert {:error, :busy} = ActorSync.regroup(Demo.World, "ship", "ship")
+    Agent.update(time, fn _ -> 5000 end)
+    :ok = ActorSync.regroup(Demo.World, "ship", "ship")
+    saved = Demo.load(path)
+    assert map_size(saved.entities) == 3
+
+    assert Enum.all?(saved.entities, fn {_, e} ->
+             e["rev"] == saved.rev and e["group"] == "ship"
+           end)
+
+    assert x(saved.entities["ship"]) == 150
+    {next, _} = ready(@mounted_hello)
+    g = grant(next, "ship")
+    assert Map.keys(g["bodies"]) == ["ship"]
+    assert Enum.sort(Map.keys(g["properties"])) == ["tank-1", "tank-2"]
+  end
+
+  @tag :regroup
+  test "omitted body groups default only on creation and persist across edits", %{path: path} do
+    body = Map.delete(ship(), "group")
+    :ok = ActorSync.put(Demo.World, body)
+    assert ship()["group"] == "flight"
+    :ok = ActorSync.put(Demo.World, %{body | "entity_id" => "skiff"})
+    assert Demo.load(path).entities["skiff"]["group"] == "skiff"
+    :ok = ActorSync.put(Demo.World, %{ship() | "entity_id" => "escort"})
+    assert Demo.load(path).entities["escort"]["group"] == "flight"
+
+    for bad <- [nil, "", 10, <<255>>, String.duplicate("x", 129)] do
+      assert {:error, :entity} = ActorSync.put(Demo.World, Map.put(body, "group", bad))
+      assert {:error, :group} = ActorSync.regroup(Demo.World, "ship", bad)
+    end
+
+    assert {:error, :identity} = ActorSync.put(Demo.World, Map.put(body, "group", "skiff"))
+    assert {:error, :entity} = ActorSync.regroup(Demo.World, "missing", "flight")
+    assert :ok = ActorSync.regroup(Demo.World, "ship", "flight")
+    assert Demo.load(path).rev == 3
+  end
+
+  defp regroup_snapshot(c, rev) do
+    assert %{"rev" => ^rev, "count" => count} = read(c, "begin")
+    rows = for _ <- 1..count, do: read(c, "item")["entity"]
+    assert %{"rev" => ^rev, "id" => tag} = read(c, "end")
+    send_msg(c, "ready", %{"ref" => tag})
+    Map.new(rows, &{&1["entity_id"], &1})
+  end
+
+  @tag :regroup
+  test "two independent bodies join and split with their mounted fields and distinct motion",
+       %{opts: opts, time: time, path: path} do
+    body = Map.delete(ship(), "group")
+    :ok = ActorSync.delete(Demo.World, "ship")
+    skiff = %{body | "entity_id" => "skiff"}
+    carrier = put_in(%{body | "entity_id" => "carrier"}, ["motion", "v"], [-2, 0, 0])
+    :ok = ActorSync.put(Demo.World, skiff)
+    :ok = ActorSync.put(Demo.World, carrier)
+    opts = add_tank(opts, Demo.Tank.mounted("skiff"))
+    assert {:error, :entity} = ActorSync.regroup(Demo.World, "tank-1", "carrier")
+    {c, items} = ready(@mounted_hello)
+    rows = Map.new(items, &{&1["entity_id"], &1})
+    assert rows == Demo.load(path).entities
+    assert rows["skiff"]["group"] == rows["tank-1"]["group"]
+    assert rows["carrier"]["group"] == "carrier"
+
+    a = grant(c, "skiff")
+    assert Map.keys(a["bodies"]) == ["skiff"]
+    assert a["properties"]["tank-1"] == %{"valve_actual_open" => false}
+    join = fn -> ActorSync.regroup(Demo.World, "skiff", "carrier") end
+    assert {:error, :busy} = join.()
+    b = grant(c, "carrier")
+    assert Map.keys(b["bodies"]) == ["carrier"]
+    assert b["properties"] == %{}
+    before = Demo.load(path)
+    assert map_size(before.grants) == 2
+    assert {:error, :busy} = join.()
+    assert Demo.load(path) == before
+
+    send_msg(
+      c,
+      "release",
+      put_in(valve_sample(a, 1, true), ["bodies", "skiff", "p"], [150, 0, 0])
+    )
+
+    read(c, "released")
+    before = Demo.load(path)
+    assert {:error, :busy} = join.()
+    assert Demo.load(path) == before
+    send_msg(c, "release", sample(b, 1))
+    read(c, "released")
+
+    Agent.update(time, fn _ -> 1000 end)
+    :ok = join.()
+    joined = regroup_snapshot(c, before.rev + 1)
+    assert map_size(joined) == 3
+    assert Enum.all?(joined, fn {_, e} -> e["group"] == "carrier" end)
+    assert joined["skiff"]["rev"] == joined["tank-1"]["rev"]
+    assert joined["tank-1"]["parent_id"] == "skiff"
+    assert joined["tank-1"]["fields"]["valve_actual_open"]
+    refute Map.has_key?(joined["tank-1"], "motion")
+    assert x(joined["skiff"]) == 160 and x(joined["carrier"]) == 98
+    edit = joined["skiff"] |> Map.delete("group") |> put_in(["fields", "mission"], "towing")
+    :ok = ActorSync.put(Demo.World, edit)
+    assert read(c, "put")["entity"]["group"] == "carrier"
+    tow = grant(c, "carrier")
+    assert Enum.sort(Map.keys(tow["bodies"])) == ["carrier", "skiff"]
+    assert tow["properties"] == %{"tank-1" => %{"valve_actual_open" => true}}
+    assert ActorSync.status(Demo.World).active_groups == 1
+    assert {:error, :busy} = ActorSync.regroup(Demo.World, "skiff", "skiff")
+    send_msg(c, "sample", sample(b, 99))
+    assert read(c, "error")["reason"] == "invalid_grant"
+    send_msg(c, "release", valve_sample(tow, 1, true))
+    read(c, "released")
+
+    Agent.update(time, fn _ -> 2000 end)
+    :ok = ActorSync.regroup(Demo.World, "skiff", "skiff")
+    split = regroup_snapshot(c, before.rev + 3)
+    assert split["tank-1"]["group"] == "skiff"
+    assert split["tank-1"]["parent_id"] == "skiff"
+    assert split["skiff"]["fields"]["mission"] == "towing"
+    assert x(split["skiff"]) == 170 and x(split["carrier"]) == 96
+
+    stop_supervised!(ActorSync)
+    start_supervised!({ActorSync, opts})
+    {next, items} = ready(@mounted_hello)
+    assert Map.new(items, &{&1["entity_id"], &1}) == split
+    assert grant(next, "skiff")["properties"] == tow["properties"]
+    assert grant(next, "carrier")["properties"] == %{}
+    assert ActorSync.status(Demo.World).active_groups == 2
+
+    for old <- [a, b, tow] do
+      send_msg(next, "sample", sample(old, 999))
+      assert read(next, "error")["reason"] == "invalid_grant"
+    end
+
+    assert ActorSync.status(Demo.World).entities == split
+  end
+
+  @tag :regroup
+  test "regroup snapshots supersede pending baselines without dropping unrelated grants" do
+    :ok = ActorSync.put(Demo.World, %{ship() | "entity_id" => "other", "group" => "other"})
+    {c, _} = ready()
+    other = grant(c, "other")
+    :ok = ActorSync.regroup(Demo.World, "ship", "first")
+    :ok = ActorSync.regroup(Demo.World, "ship", "second")
+    send_msg(c, "acquire", %{"group" => "flight", "rev" => 1})
+    assert regroup_snapshot(c, 2)["ship"]["group"] == "first"
+    send_msg(c, "acquire", %{"group" => "second", "rev" => 3})
+    assert regroup_snapshot(c, 3)["ship"]["group"] == "second"
+    assert read(c, "error")["reason"] == "stale_baseline"
+    assert read(c, "error")["reason"] == "not_ready"
+    send_msg(c, "sample", sample(other, 1))
+    sync(c)
+    assert ActorSync.status(Demo.World).ready
+    assert grant(c, "second")["bodies"]["ship"]
+    assert ActorSync.status(Demo.World).active_groups == 2
+  end
 
   @tag :mounted
   test "child checkpoints share the parent token and cannot add a body or overwrite host fields",

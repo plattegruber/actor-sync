@@ -72,13 +72,31 @@ flush()
 ActorSync.outcome(Demo.World, "capture-1")
 ```
 
-The caller receives `{:command, id, :received}`, then a result string or `:unknown`. Check the persistent outcome before attempting recovery. Never reuse a command ID. Use `ActorSync.delete(Demo.World, id)` only for permanent removal after authority returns. To add another ship, copy the entity, assign fresh entity and group IDs, offset its position and call put. The following example changes the single-ship smoke fixture, so use a separate demo store for this experiment.
+The caller receives `{:command, id, :received}`, then a result string or `:unknown`. Check the persistent outcome before attempting recovery. Never reuse a command ID. Use `ActorSync.delete(Demo.World, id)` only for permanent removal after authority returns.
+
+### Independent bodies and shared handoffs
+
+Omit `"group"` when publishing a new independent body. Its group defaults to its entity ID. Later calls to `put/2` that omit the group keep the current membership. To start multiple bodies in one group, give them the same explicit group string. Reserve distinct names for shared groups to avoid accidentally matching another body's default. Use a separate demo store for this example.
+
+When copying an existing body, remove the copied group to give the new body its own grant.
 
 ```elixir
-second = %{ship | "entity_id" => "escort", "group" => "escort-flight"}
+second = Map.delete(%{ship | "entity_id" => "escort"}, "group")
 [x, y, z] = second["motion"]["p"]
 ActorSync.put(Demo.World, put_in(second, ["motion", "p"], [x, y + 20, z]))
 ```
+
+Use `ActorSync.regroup/3` to change a physical body's group. A direct group change through `put/2` still returns `{:error, :identity}`. Release both groups in Unreal and wait for host ownership before joining. After releasing the shared grant, split the escort back out using its own ID.
+
+```elixir
+# Join the ship's existing group after both releases.
+:ok = ActorSync.regroup(Demo.World, "escort", "flight")
+
+# Later, after releasing the shared grant.
+:ok = ActorSync.regroup(Demo.World, "escort", "escort")
+```
+
+If either group still has a grant, the call returns `{:error, :busy}` without changing membership. After disconnect, wait for lease expiry even if Elixir can already edit the fields. Each body keeps its own motion. Mounted children follow their parent automatically and keep their field bindings. Use `reparent/3` to move a child to a different body. The game controls docking, towing and physical constraints. Once Unreal applies the new snapshot, call **Acquire Physics** on each physical body you want to resume, including both bodies after a split.
 
 Data-backed and registered processes publish through the same put API. A replacement process should look up its durable ID and current state before publishing. Process exit does not delete anything. See the Registry test in [session_test.exs](test/session_test.exs). The library has no automatic Registry watcher. Owners must publish changes.
 
