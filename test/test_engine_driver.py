@@ -29,6 +29,20 @@ class EngineDriverTest(unittest.TestCase):
             (path / "index.json").write_text(json.dumps({"tests": [fixture]}))
             engine.verify_report(path)
 
+    def test_drift_requires_one_warning_per_session_and_a_fresh_baseline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "game.log"
+            warning = "ActorSync drift id=tank-1 field=fuel_liters property=FuelRemaining expected writer=elixir\n"
+            first = warning + "PROBE_DRIFT_OK 80.00\n"
+            after = warning + "PROBE_DRIFT_OK 45.00\n"
+            for bad in [first, first * 2, first + warning + after, first + after + "PROBE_BAD_DRIFT",
+                        (first + after).replace("FuelRemaining", "Unbound")]:
+                log.write_text(bad)
+                with self.assertRaises(AssertionError):
+                    engine.verify_drift(log, ["80.00", "45.00"])
+            log.write_text(first + after)
+            engine.verify_drift(log, ["80.00", "45.00"])
+
     def test_flight_speed_uses_displacement_and_checkpoint_time(self):
         def state(at, x):
             motion = {"at": at, "p": [x, 0, 0], "v": [10, 0, 0]}

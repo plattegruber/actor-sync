@@ -12,5 +12,7 @@ namespace ActorSyncFields
                  const Json& Values, bool Grant, TArray<FProperty*>& Resolved, FString& Error);
     bool Install(UActorSyncComponent& Component, const Json& Contracts, const Json& Values,
                  bool Grant, FString& Error);
+    int32 CheckDrift(const UActorSyncComponent& Component, const UObject* Owner, const Json& Contracts,
+                     const Json& Values, double Now, TMap<FString,double>& NextWarning);
     bool Capture(UActorSyncComponent& Component, FJsonObject& Group);
 }

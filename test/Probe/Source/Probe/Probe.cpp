@@ -20,6 +20,8 @@ class FProbeModule : public FDefaultGameModuleImpl
     double OwnerSince = 0.;
     bool Siblings = false;
     bool Fleet = false;
+    bool ProbeDrift = false;
+    FString CheckedSession;
     TWeakObjectPtr<AActor> ObservedMount;
     double MountedStartX = 0.;
 
@@ -85,8 +87,39 @@ class FProbeModule : public FDefaultGameModuleImpl
             }
             if (!It->Sync->HasGrant) continue;
             if (It->fuel_liters != -1.) UE_LOG(LogTemp, Error, TEXT("PROBE_LOCAL_OVERWRITE"));
+            if (ProbeDrift)
+            {
+                const auto* Service = World->GetSubsystem<UActorSyncWorld>();
+                if (Service && CheckedSession != Service->Session)
+                {
+                    CheckedSession = Service->Session;
+                    const double Fuel = It->FuelRemaining;
+                    const bool Valve = It->IsValveOpen;
+                    It->fuel_liters = 123.;
+                    It->IsValveOpen = !Valve;
+                    const int32 Initial = It->Sync->ValidateBindingsNow();
+                    It->FuelRemaining = 75.;
+                    const int32 Drift = It->Sync->ValidateBindingsNow();
+                    const int32 Repeated = It->Sync->ValidateBindingsNow();
+                    const bool Untouched = It->FuelRemaining == 75. && It->fuel_liters == 123. &&
+                        It->IsValveOpen != Valve;
+                    // Restore the test writes before the next checkpoint.
+                    It->FuelRemaining = Fuel;
+                    It->fuel_liters = -1.;
+                    It->IsValveOpen = Valve;
+                    if (!Untouched || Initial != 0 || Drift != 1 || Repeated != 1 ||
+                        It->Sync->ValidateBindingsNow() != 0)
+                    {
+                        UE_LOG(LogTemp, Error, TEXT("PROBE_BAD_DRIFT"));
+                    }
+                    else
+                    {
+                        UE_LOG(LogTemp, Display, TEXT("PROBE_DRIFT_OK %.2f"), Fuel);
+                    }
+                }
+            }
             // The runner requests a refill by setting 75 L after the host has
-            // observed a closed valve. The Actor never assigns FuelRemaining.
+            // observed a closed valve.
             if (It->FuelRemaining == 75. && !RequestedRefill)
                 RequestedRefill = !It->RequestRefill(10.).IsEmpty();
             // Opening only on request leaves the restart check dependent on
@@ -136,6 +169,7 @@ class FProbeModule : public FDefaultGameModuleImpl
 public:
     virtual void StartupModule() override
     {
+        ProbeDrift = FParse::Param(FCommandLine::Get(), TEXT("ProbeDrift"));
         Fleet = FParse::Param(FCommandLine::Get(), TEXT("ProbeFleet"));
         Siblings = FParse::Param(FCommandLine::Get(), TEXT("ProbeSiblings"));
         auto* Settings = GetMutableDefault<UActorSyncSettings>();

@@ -75,3 +75,9 @@ The script runs as code in the Mix process. Keep it free of startup, writes and 
 - `info` records additions and version changes. Renaming a local property while keeping a correct explicit binding is compatible.
 
 Exit status is zero only for compatible inputs with no outstanding review or migration findings. Use the migration dry run separately for startup checks on the target world, including its simulation clock and welcome packet budget. A release that changes behavior still needs application tests.
+
+## Checking live properties in a development game
+
+Call **Validate Bindings Now** on a bound Actor Sync Component from Blueprint or call `Sync->ValidateBindingsNow()` in C++. Run it on demand or from your own development timer. There is no automatic scan. The result is the number of differing Elixir-owned properties, zero when they agree, or -1 when the binding or current baseline is unavailable. The check reads the current session's installed snapshot and later updates even when the entity revision has stayed the same.
+
+A warning identifies the persistent ID, wire field, local property and expected writer. Repeating a check still returns the mismatch count. Each field logs at most once per five seconds per binding. Warnings contain no property values. The check ignores unbound properties and all delegated bindings, makes no repairs and sends no messages. Fix the local writer and let the next host update install authoritative values.

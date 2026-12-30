@@ -129,6 +129,25 @@ void UActorSyncComponent::ReleasePhysics()
     if (auto* S=Service(this)) S->Release(S->GroupFor(PersistentId));
 }
 
+int32 UActorSyncComponent::ValidateBindingsNow()
+{
+    if (auto* S=Service(this)) return S->ValidateBindingsNow(this);
+    return -1;
+}
+
+int32 UActorSyncWorld::ValidateBindingsNow(UActorSyncComponent* C)
+{
+    // Use the currently installed entity, never a cached copy from a grant
+    // or an earlier connection. No wire operation or reconciliation here.
+    if (!IsValid(C) || !C->Bound || !IsValid(C->GetOwner()) || Failed || Staging ||
+        !Cursor.Ready() || Session.IsEmpty() || Bindings.FindRef(C->PersistentId).Get()!=C)
+        return -1;
+    const Json E=Entities.FindRef(C->PersistentId);
+    if (!E || C->Revision!=E->GetNumberField(TEXT("rev"))) return -1;
+    return ActorSyncFields::CheckDrift(*C,C->GetOwner(),Contracts,ActorSyncFields::Child(E,TEXT("fields")),
+        TimeNow(),NextDriftWarning.FindOrAdd(C->PersistentId));
+}
+
 bool UActorSyncWorld::DoesSupportWorldType(EWorldType::Type T) const
 {
     return T==EWorldType::Game || T==EWorldType::PIE;
@@ -245,6 +264,7 @@ void UActorSyncWorld::Unregister(UActorSyncComponent* C)
 void UActorSyncWorld::Drop(const FString& Id)
 {
     Targets.Remove(Id);
+    NextDriftWarning.Remove(Id);
     Weak Old;
     if (!Bindings.RemoveAndCopyValue(Id,Old)) return;
     BindingCount=Bindings.Num();

@@ -49,3 +49,7 @@ Game ten starts with 39 grants at 100 ms and adds 21 groups while Unreal is runn
 Success requires an exit code of zero, the final PASS line and a new result.json inside that run's printed folder. A missing prerequisite, build error, missing report, timeout or interrupted process provides no pass. Keep the first error, the engine version from Engine/Build/Build.version, automation/index.json, flight-1.log through flight-10.log and result.json as available. Review logs for private paths or identifiers before sharing. The generated folder may be removed after preserving the evidence.
 
 This run does not cover every scenario. It uses NullRHI and local TCP. Complete the remaining real-peer rows in [the verification matrix](docs/checks.md), including rendering, PIE, streaming, a real tow, partitions and frame stalls. Never use the public demo credential for a production deployment.
+
+## Upgrade and diagnostic checks
+
+The runner saves the commandlet's class metadata in `bindings.json`. Games one and two use `-ProbeDrift`. The probe temporarily sets the local gauge to 75 L, checks twice for a single mismatch and restores the test edits before the next checkpoint. Editing the local-only property and the delegated valve must produce zero mismatches. The harness requires one field-specific warning for each binding, plus a fresh check after the live host restart. Look for `PROBE_DRIFT_OK` at 80 L in flight-1.log and twice at 45 L in flight-2.log. See [the upgrade guide](docs/upgrades.md) for the standalone commandlet and Blueprint API.

@@ -111,6 +111,40 @@ namespace ActorSyncFields
         return true;
     }
 
+    static bool Matches(const UObject* Owner, FProperty* P, const Json& Values, const FString& Field)
+    {
+        if (auto* Bool = CastField<FBoolProperty>(P))
+            return Bool->GetPropertyValue_InContainer(Owner) == Values->GetBoolField(Field);
+        if (auto* Number = CastField<FDoubleProperty>(P))
+            return Number->GetPropertyValue_InContainer(Owner) == Values->GetNumberField(Field);
+        if (auto* Integer = CastField<FInt64Property>(P))
+            return Integer->GetPropertyValue_InContainer(Owner) == static_cast<int64>(Values->GetNumberField(Field));
+        if (auto* String = CastField<FStrProperty>(P))
+            return String->GetPropertyValue_InContainer(Owner).Equals(Values->GetStringField(Field), ESearchCase::CaseSensitive);
+        return false;
+    }
+
+    int32 CheckDrift(const UActorSyncComponent& C, const UObject* Owner, const Json& Contracts,
+                     const Json& Values, double Now, TMap<FString,double>& NextWarning)
+    {
+        TArray<FProperty*> Resolved;
+        FString Error;
+        if (!Resolve(C,Owner->GetClass(),Contracts,Values,false,Resolved,Error)) return -1;
+        int32 Count = 0;
+        for (int32 I = 0; I < C.Bindings.Num(); ++I)
+        {
+            const auto& B = C.Bindings[I];
+            if (B.Writer != EActorSyncWriter::Elixir || Matches(Owner,Resolved[I],Values,B.Field)) continue;
+            ++Count;
+            const double* Next = NextWarning.Find(B.Field);
+            if (Next && Now < *Next) continue;
+            NextWarning.Add(B.Field, Now + 5.);
+            UE_LOG(LogTemp, Warning, TEXT("ActorSync drift id=%s field=%s property=%s expected writer=elixir"),
+                *C.PersistentId, *B.Field, *B.Property.ToString());
+        }
+        return Count;
+    }
+
     bool Capture(UActorSyncComponent& C, FJsonObject& Group)
     {
         if (!C.HasGrant || !IsValid(C.GetOwner())) return false;

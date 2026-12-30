@@ -52,6 +52,14 @@ def verify_report(folder):
     assert len(matches) == 1 and matches[0]["state"] == "Success", matches
 
 
+def verify_drift(log, expected):
+    text = log.read_text(errors="replace")
+    assert "PROBE_BAD_DRIFT" not in text, log
+    assert re.findall(r"PROBE_DRIFT_OK ([0-9.]+)", text) == expected, log
+    warning = "ActorSync drift id=tank-1 field=fuel_liters property=FuelRemaining expected writer=elixir"
+    assert text.count("ActorSync drift ") == text.count(warning) == len(expected), log
+
+
 def verify_speed(start, end):
     """Compare two accepted checkpoints from the demo's constant 10 m/s flight."""
     assert start["session"] == end["session"] and end["owner"] == "physics"
@@ -293,10 +301,12 @@ def run(root):
                    check=True, timeout=900)
     verify_report(report)
     with host:
-        with game(command, folder, 1) as observe:
+        with game([*command, "-ProbeDrift"], folder, 1) as observe:
             first = host.until(lambda s: s["sequence"] >= 3, 240)
             observe("outbound", "80.00 0")
-            host.until(lambda s: s["tank_seq"] >= 1)
+            checked = host.until(lambda s: s["tank_seq"] >= 1)
+            assert checked["tank"]["fuel_liters"] == 80 and checked["rejections"] == 0
+            verify_drift(folder / "flight-1.log", ["80.00"])
             assert host.ask("capture") == {"capture": "target_set"}
             assert host.ask("consume") == {"consumed": True}
             host.until(lambda s: s["tank"]["fuel_liters"] == 85)
@@ -320,7 +330,7 @@ def run(root):
         pose = recovered["ship"]["motion"]
         expected = motion["p"][0] + motion["v"][0] * (pose["at"] - motion["at"]) / 1000
         assert abs(pose["p"][0] - expected) <= .01
-        with game(command, folder, 2) as observe:
+        with game([*command, "-ProbeDrift"], folder, 2) as observe:
             second = host.until(lambda s: s["sequence"] >= 3, 240)
             assert observe("return", "45.00 0") >= pose["p"][0] - .01
             assert second["session"] != first["session"]
@@ -342,6 +352,7 @@ def run(root):
             reopened = host.until(lambda s: s["tank"]["valve_actual_open"])
             assert reopened["session"] == rebound["session"]
             observe("return", "60.00 1")
+            verify_drift(folder / "flight-2.log", ["45.00", "45.00"])
         host.until(lambda s: not s["connected"])
         assert host.ask("fallback") == {"closed": True}
         host.until(lambda s: s["owner"] == "host")

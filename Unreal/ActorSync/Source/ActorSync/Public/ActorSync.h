@@ -80,6 +80,9 @@ public:
     UFUNCTION(BlueprintCallable, Category="Sync") void Complete(const FString& RequestId, const FString& Result);
     UFUNCTION(BlueprintCallable, Category="Sync") void ReleasePhysics();
     UFUNCTION(BlueprintCallable, Category="Sync") void AcquirePhysics();
+    // Compare only bound Elixir properties. Returns the mismatch count,
+    // or -1 when a current authoritative baseline is unavailable.
+    UFUNCTION(BlueprintCallable, Category="Sync|Diagnostics") int32 ValidateBindingsNow();
     virtual void OnRegister() override;
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
@@ -115,6 +118,7 @@ public:
     UPROPERTY(BlueprintReadOnly, Category="Sync") float RoundTripMs = 0;
     UPROPERTY(BlueprintAssignable, Category="Sync") FSyncNotice OnStatus;
     UFUNCTION(BlueprintCallable, Category="Sync") void RequestCreation(const FString& RequestId, const FString& TypeKey);
+    int32 ValidateBindingsNow(UActorSyncComponent* C);
     void Register(UActorSyncComponent* C);
     void Unregister(UActorSyncComponent* C);
     FString Report(UActorSyncComponent* C, const FString& Event, const FActorSyncArguments& Arguments);
@@ -127,6 +131,7 @@ private:
     using Weak = TWeakObjectPtr<UActorSyncComponent>;
     TSharedPtr<FActorSyncLink, ESPMode::ThreadSafe> Link;
     TMap<FString,Weak> Bindings;
+    TMap<FString,TMap<FString,double>> NextDriftWarning;
     TMap<FString,Weak> Placed;
     TSet<TWeakObjectPtr<AActor>> Spawned;
     TMap<FString,Json> Entities, Staged, Outbox;
