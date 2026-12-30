@@ -1,5 +1,6 @@
 defmodule ActorSync.Listener do
   use GenServer
+  require Logger
   @max_line 65_536
   @messages_per_second 500
   def max_line, do: @max_line
@@ -61,8 +62,24 @@ defmodule ActorSync.Listener do
   # Only unauthenticated connections need a local timeout. The world
   # enforces the negotiated session lease once it starts the snapshot.
   defp loop(socket, name, start, count, timeout \\ 15_000) do
-    :ok = :inet.setopts(socket, active: :once)
+    # The socket may have closed while the world was committing a message.
+    # OTP's inet driver reports :einval for a port that is already gone.
+    case :inet.setopts(socket, active: :once) do
+      :ok ->
+        receive_packet(socket, name, start, count, timeout)
 
+      {:error, reason}
+      when reason in [:closed, :einval, :enotconn, :econnreset, :econnaborted, :ebadf] ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("ActorSync failed to rearm TCP socket: #{inspect(reason)}")
+    end
+  end
+
+  # Only an incoming TCP packet consumes active: :once. Outbound sends
+  # leave the existing read armed.
+  defp receive_packet(socket, name, start, count, timeout) do
     receive do
       {:tcp, ^socket, line} ->
         now = System.monotonic_time(:millisecond)
@@ -92,11 +109,11 @@ defmodule ActorSync.Listener do
             do: exit(:normal)
         end)
 
-        loop(socket, name, start, count, :infinity)
+        receive_packet(socket, name, start, count, :infinity)
 
       {:write, packet} ->
         if IO.iodata_length(packet) <= @max_line and :gen_tcp.send(socket, packet) == :ok,
-          do: loop(socket, name, start, count, timeout)
+          do: receive_packet(socket, name, start, count, timeout)
 
       _ ->
         :ok

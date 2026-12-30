@@ -10,7 +10,8 @@ defmodule SessionTest do
       )
 
     on_exit(fn -> File.rm(path) end)
-    {:ok, time} = Agent.start_link(fn -> 0 end)
+    # Keep the clock alive until the world has stopped processing ticks.
+    time = start_supervised!({Agent, fn -> 0 end})
     clock = fn -> Agent.get(time, & &1) end
 
     e =
@@ -570,6 +571,129 @@ defmodule SessionTest do
     assert e["fields"]["callsign"] == "270"
     assert e["rev"] == 270
     assert x(e) == 150
+  end
+
+  @tag :teardown
+  test "a socket closed before rearming exits normally and preserves the last event and lease",
+       %{time: time, path: path} do
+    {{socket, _} = c, _} = ready()
+    g = grant(c)
+    send_msg(c, "sample", put_in(sample(g, 1), ["bodies", "ship", "p"], [170, 0, 0]))
+    sync(c)
+
+    event = %{
+      "id" => "last",
+      "name" => "cable_snapped",
+      "args" => %{"cable_id" => "rope"},
+      "token" => g["token"],
+      "entity_id" => "ship",
+      "at" => 0
+    }
+
+    peer = :sys.get_state(Demo.World).peer
+    ref = Process.monitor(peer)
+
+    # Freeze the world until the peer is waiting for its final call. Close
+    # both endpoints to force the invalid socket even on hosts that defer FIN
+    # until the next active-once read.
+    :ok = :sys.suspend(Demo.World)
+
+    try do
+      1 = :erlang.trace(peer, true, [:receive, :send])
+      send_msg(c, "event", event)
+      assert_receive {:trace, ^peer, :receive, {:tcp, accepted, _}}, 1500
+
+      assert_receive {:trace, ^peer, :send, {:"$gen_call", _, {:wire, %{"id" => "last"}}}, _},
+                     1500
+
+      :ok = :gen_tcp.close(socket)
+      :ok = :gen_tcp.close(accepted)
+    after
+      :ok = :sys.resume(Demo.World)
+    end
+
+    assert_receive {:DOWN, ^ref, :process, ^peer, reason}, 1500
+    assert reason == :normal
+    assert Demo.load(path).damage == ["rope"]
+    Agent.update(time, fn _ -> 4999 end)
+    assert ActorSync.status(Demo.World).owners["ship"] == :physics
+    early = connect()
+    send_msg(early, "hello", @hello)
+    assert read(early, "error")["reason"] == "busy"
+    :gen_tcp.close(elem(early, 0))
+
+    Agent.update(time, fn _ -> 5000 end)
+    {next, [row]} = ready()
+    assert x(row) == 220
+    refute grant(next)["token"] == g["token"]
+    send_msg(next, "sample", sample(g, 2))
+    assert read(next, "error")["reason"] == "invalid_grant"
+    send_msg(next, "event", event)
+    assert read(next, "committed")["result"] == "recorded"
+    assert Demo.load(path).damage == ["rope"]
+  end
+
+  @tag :teardown
+  test "repeated peer exits during eight active checkpoint streams leave the listener available",
+       %{opts: opts, time: time} do
+    stop_supervised!(ActorSync)
+
+    schema = %{
+      opts[:types]["vessel"]
+      | fields: [
+          {"name", :string, :elixir},
+          {"reading", :double, :unreal_while_granted}
+        ]
+    }
+
+    start_supervised!({ActorSync, put_in(opts, [:types, "sensor"], schema)})
+    :ok = ActorSync.delete(Demo.World, "ship")
+    ids = for i <- 1..8, do: "sensor-#{i}"
+
+    for id <- ids do
+      :ok =
+        ActorSync.put(Demo.World, %{
+          "entity_id" => id,
+          "type" => "sensor",
+          "motion" => @fixture["motion"],
+          "fields" => %{"name" => id, "reading" => 0.0}
+        })
+    end
+
+    hello = @hello |> put_in(["schemas", "sensor"], 1) |> Map.put("field_bindings", 1)
+
+    for cycle <- 1..4 do
+      {c, rows} = ready(hello)
+      assert length(rows) == 8
+      peer = :sys.get_state(Demo.World).peer
+      ref = Process.monitor(peer)
+      grants = for id <- ids, do: grant(c, id)
+      assert ActorSync.status(Demo.World).active_groups == 8
+
+      for seq <- 1..2 do
+        for g <- grants do
+          id = g["group"]
+          props = %{id => %{"reading" => cycle * 1.0}}
+          send_msg(c, "sample", Map.put(sample(g, seq), "properties", props))
+        end
+
+        # Confirm one full round, then close with more checkpoints in flight.
+        if seq == 1, do: sync(c)
+      end
+
+      send_msg(c, "ping")
+      :ok = :gen_tcp.close(elem(c, 0))
+      assert_receive {:DOWN, ^ref, :process, ^peer, :normal}, 2000
+
+      Agent.update(time, &(&1 + 5000))
+      state = ActorSync.status(Demo.World)
+      assert state.active_groups == 0 and state.rejections == 0
+
+      for id <- ids do
+        assert state.entities[id]["fields"] == %{"name" => id, "reading" => cycle * 1.0}
+        assert x(state.entities[id]) == 100 + 50 * cycle
+      end
+    end
   end
 
   test "broken and oversize lines close only the originating connection" do
