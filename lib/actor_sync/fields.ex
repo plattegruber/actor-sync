@@ -6,6 +6,16 @@ defmodule ActorSync.Fields do
 
   import ActorSync.Motion, only: [id?: 1, typed?: 2]
 
+  @kinds [:string, :entity_id, :boolean, :integer, :double]
+  def kind?(type), do: type in @kinds
+
+  # Compute at module compilation and world startup only. Local names,
+  # declaration order and construction defaults do not affect the wire shape.
+  def signature(schema) do
+    data = {schema.version, schema[:binding], schema.contract, schema[:semantics]}
+    :crypto.hash(:sha256, :erlang.term_to_binary(data, [:deterministic]))
+  end
+
   def prepare(types) do
     Map.new(types, fn {name, schema} ->
       rows = Map.get(schema, :fields)
@@ -18,7 +28,7 @@ defmodule ActorSync.Fields do
       contract =
         Enum.reduce(rows, %{}, fn
           {key, type, writer}, acc ->
-            unless id?(key) and type in [:string, :entity_id, :boolean, :integer, :double] and
+            unless id?(key) and kind?(type) and
                      writer in [:elixir, :unreal_while_granted] and not Map.has_key?(acc, key) do
               raise ArgumentError,
                     "#{name}.#{inspect(key)}: invalid or duplicate field #{inspect({type, writer})}"

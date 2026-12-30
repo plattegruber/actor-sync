@@ -1,6 +1,7 @@
 #include "CoreMinimal.h"
 #include "ActorSync.h"
 #include "FuelTank.h"
+#include "EntityProbe.h"
 #include "ProbeVessel.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -173,6 +174,14 @@ public:
         Fleet = FParse::Param(FCommandLine::Get(), TEXT("ProbeFleet"));
         Siblings = FParse::Param(FCommandLine::Get(), TEXT("ProbeSiblings"));
         auto* Settings = GetMutableDefault<UActorSyncSettings>();
+        if (FParse::Param(FCommandLine::Get(), TEXT("ProbeEntities")))
+        {
+            Settings->Classes.Add(TEXT("dredger"), TSoftClassPtr<AActor>(AProbeDredger::StaticClass()));
+            Settings->Classes.Add(TEXT("winch"), TSoftClassPtr<AActor>(AProbeWinch::StaticClass()));
+            Settings->Versions.Add(TEXT("dredger"), 1);
+            Settings->Versions.Add(TEXT("winch"), 1);
+            return;
+        }
         Settings->Classes.Add(TEXT("vessel"), TSoftClassPtr<AActor>(AActorSyncVessel::StaticClass()));
         Settings->Versions.Add(TEXT("vessel"), 1);
         UClass* TankClass = FParse::Param(FCommandLine::Get(), TEXT("ProbeMounted"))
@@ -183,7 +192,7 @@ public:
     }
     virtual void ShutdownModule() override
     {
-        FWorldDelegates::OnWorldPostActorTick.Remove(Handle);
+        if (Handle.IsValid()) FWorldDelegates::OnWorldPostActorTick.Remove(Handle);
     }
 };
 IMPLEMENT_PRIMARY_GAME_MODULE(FProbeModule, Probe, "Probe");

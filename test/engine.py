@@ -272,14 +272,14 @@ def growing_fleet(command, folder, port):
     return dict(initial=initial, first=first, last=last)
 
 
-def check_bindings(command, folder):
+def check_bindings(command, folder, script="examples/preflight.exs"):
     export = folder / "bindings.json"
     subprocess.run([*command, "-run=ActorSyncExport", f"-Output={export}"],
                    check=True, timeout=900)
     mix = shutil.which("mix.bat" if os.name == "nt" else "mix")
     if not mix:
         raise RuntimeError("Add Elixir 1.18 and OTP 27 to PATH first.")
-    subprocess.run([mix, "actor_sync.check", "examples/preflight.exs"],
+    subprocess.run([mix, "actor_sync.check", script],
                    cwd=ROOT, env=dict(os.environ, ACTOR_SYNC_EXPORT=str(export)),
                    check=True, timeout=120)
 

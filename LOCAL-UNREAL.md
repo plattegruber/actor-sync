@@ -53,3 +53,17 @@ This run does not cover every scenario. It uses NullRHI and local TCP. Complete 
 ## Upgrade and diagnostic checks
 
 The runner saves the commandlet's class metadata in `bindings.json`. Games one and two use `-ProbeDrift`. The probe temporarily sets the local gauge to 75 L, checks twice for a single mismatch and restores the test edits before the next checkpoint. Editing the local-only property and the delegated valve must produce zero mismatches. The harness requires one field-specific warning for each binding, plus a fresh check after the live host restart. Look for `PROBE_DRIFT_OK` at 80 L in flight-1.log and twice at 45 L in flight-2.log. See [the upgrade guide](docs/upgrades.md) for the standalone commandlet and Blueprint API.
+
+## Typed Dredger and winch
+
+Run the typed example separately from the ten-game suite. Without an engine, run `mix test test/entity_test.exs`, `mix actor_sync.check examples/entity_preflight.exs --json` and `python3 test/entity_tcp.py`. The preflight uses the [captured UE 5.9 export](fixtures/entity-ue59.json) unless you set `ACTOR_SYNC_EXPORT` to another JSON path.
+
+With Unreal installed, run the following from the repo root. On Windows use `py -3` in place of `python3`.
+
+```sh
+python3 test/entity_game.py "/path/to/Unreal"
+```
+
+The runner builds a disposable Probe and prints its evidence directory. It exports the two classes with `-ProbeEntities`, checks the fresh bindings against the typed declarations, then launches two NullRHI game processes with a host restart between them. It stops the disposable game processes forcibly to test disconnect recovery. The moving Dredger and mounted winch share one grant. The test checks the requested and observed grapple positions, 8 m of line, 10 ± 0.5 m/s motion, the local light and clean bindings. After offline edits, the second launch must see target `comet-19`, a closed grapple and 2 m of line.
+
+To reuse the resulting editor build, append `--project "/path/to/evidence"` with the directory containing `Probe/`. For a staged Win64 Development build from that same project, also append `--packaged`. The runner expects `Probe/Saved/StagedBuilds/Windows/Probe/Binaries/Win64/Probe.exe`. The packaged run uses the staged settings and skips the editor-only export.

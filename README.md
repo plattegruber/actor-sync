@@ -21,6 +21,8 @@ bash test/space.sh
 python3 test/test_engine_driver.py
 python3 test/faults.py
 python3 test/tank.py
+python3 test/entity_tcp.py
+mix actor_sync.check examples/entity_preflight.exs --json
 python3 test/latency.py
 python3 test/capacity.py
 mix run --no-halt examples/run.exs
@@ -73,6 +75,56 @@ ActorSync.outcome(Demo.World, "capture-1")
 ```
 
 The caller receives `{:command, id, :received}`, then a result string or `:unknown`. Check the persistent outcome before attempting recovery. Never reuse a command ID. Use `ActorSync.delete(Demo.World, id)` only for permanent removal after authority returns.
+
+### Typed entities
+
+Use `ActorSync.Entity` to declare fields once and work with ordinary structs. The [complete example](examples/entities.exs) pairs a moving Dredger with a mounted winch.
+
+```elixir
+defmodule Demo.Dredger do
+  import ActorSync.Entity, only: [entity: 3]
+
+  entity "dredger", version: 1, binding: :spawn_if_missing do
+    synced :target, :entity_id, wire: "target_id", authority: :elixir
+    synced :grapple_requested_open, :boolean, authority: :elixir, default: false
+    synced :grapple_open, :boolean, authority: :unreal_while_granted, default: false
+  end
+
+  def request_grapple(world, id, open?) when is_boolean(open?) do
+    put_fields(world, id, grapple_requested_open: open?)
+  end
+end
+```
+
+Pass `types: ActorSync.Entity.types([Demo.Dredger, Demo.Winch])` in the host options. Each module's `schema/0` also works alongside hand-written registrations. The declaration accepts the usual `commands`, `events` and `semantics` maps. Every field needs an explicit authority. The struct is available for pattern matching immediately after the block. Supply `id` and all fields without defaults. Defaults apply only to new structs. [Stored data still requires explicit migration](docs/upgrades.md).
+
+```elixir
+alias Demo.{Dredger, Winch}
+
+ship = %Dredger{id: "dredger-07", target: "comet-07"}
+:ok = Dredger.create(world, ship, motion: motion)
+:ok = Winch.create(world, %Winch{id: "winch-07"}, parent_id: ship.id)
+:ok = Dredger.request_grapple(world, ship.id, true)
+{:ok, latest} = Dredger.fetch(world, ship.id)
+```
+
+- `create/3` is atomic. Only one caller can create an ID. A second insert of the same type returns `{:error, :already_exists}`. Bodies take `motion:` and optional `group:` and `grounded:`. A mounted child takes only `parent_id:`.
+- `fetch/2` reads a current snapshot by ID. A request can be true while the grapple is still closed. Fetch again for the latest observation. The operation advances only the selected host body during a normal read.
+- `put_fields/3` accepts a keyword list or atom-keyed map of local field names. It sends only the named patch to the world. An unauthorized field rejects the entire edit. After confirmed disconnect, Elixir can update delegated fields immediately.
+- Calls reject a different registered type for the ID with `:identity` and a stale field contract with `:schema`. A local rename can retain its old wire name via `wire:`. The map-based API, storage format and protocol remain usable.
+
+In a C++ actor constructor, include `ActorSyncBinding.h` and use the optional member-checked helper. Blueprint binding arrays still work.
+
+```cpp
+Sync->TypeKey = TEXT("dredger");
+Sync->Bindings = {
+    ACTOR_SYNC_FIELD("target_id", TargetId, Elixir),
+    ACTOR_SYNC_FIELD("grapple_requested_open", bRequestOpen, Elixir),
+    ACTOR_SYNC_FIELD("grapple_open", bGrappleOpen, UnrealWhileGranted)
+};
+```
+
+See [the game actors](test/Probe/Source/Probe/EntityProbe.cpp) and [the test runner](LOCAL-UNREAL.md#typed-dredger-and-winch). The game supplies the actual properties, motor behavior and attachment rules.
 
 ### Independent bodies and shared handoffs
 

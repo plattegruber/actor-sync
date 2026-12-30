@@ -101,7 +101,15 @@ defmodule ActorSync.World do
   def prepare(o, data) do
     types = Fields.prepare(o.types)
     compatible = Fields.prepare(Map.get(o, :compatible_types, %{}))
-    o = Map.merge(o, %{types: types, view: types, compatible_types: compatible})
+    signatures = Map.new(types, fn {name, schema} -> {name, Fields.signature(schema)} end)
+
+    o =
+      Map.merge(o, %{
+        types: types,
+        view: types,
+        compatible_types: compatible,
+        signatures: signatures
+      })
 
     d =
       Map.merge(
@@ -193,7 +201,7 @@ defmodule ActorSync.World do
   @doc false
   def shape_error(entities, id, e) do
     cond do
-      not (id?(id) and id == e["entity_id"] and valid_group?(e["group"])) -> :identity_or_group
+      not (id?(id) and id == e["entity_id"] and id?(e["group"])) -> :identity_or_group
       child?(e) and not valid_child?(entities, e) -> :invalid_parent
       not child?(e) and not valid?(e["motion"]) -> :motion
       true -> nil
@@ -201,8 +209,6 @@ defmodule ActorSync.World do
   end
 
   defp child?(e), do: Map.has_key?(e, "parent_id")
-
-  defp valid_group?(group), do: id?(group) and String.valid?(group)
 
   defp resolve_group(_entities, %{"group" => _} = e), do: e
 
@@ -504,6 +510,35 @@ defmodule ActorSync.World do
     end
   end
 
+  # A typed read, insert or patch is a single world operation. Never read the
+  # full status map or race a pre-check against a grant or a competing insert.
+  def handle_call({:entity, {type, signature}, id, op}, _, state) do
+    s = expire(state)
+    entity = s.d.entities[id]
+
+    try do
+      check(id?(id), :entity)
+      check(Map.fetch(s.signatures, type) == {:ok, signature}, :schema)
+      check(is_nil(entity) or entity["type"] == type, :identity)
+
+      case op do
+        {:insert, attrs} ->
+          check(is_nil(entity), :already_exists)
+          row = Map.merge(attrs, %{"type" => type, "entity_id" => id})
+          {:reply, :ok, local(s, {:put, row})}
+
+        :fetch ->
+          check(entity != nil, :entity)
+          {:reply, {:ok, current(s, entity, now(s))["fields"]}, s}
+
+        {:patch, patch} ->
+          {:reply, :ok, local(s, {:put_fields, id, patch})}
+      end
+    catch
+      {:reject, reason} -> {:reply, {:error, reason}, s}
+    end
+  end
+
   def handle_call(op, _, state) do
     s = expire(state)
 
@@ -532,7 +567,7 @@ defmodule ActorSync.World do
   defp local(s, {:regroup, id, group}) do
     body = s.d.entities[id]
     check(body != nil and not child?(body), :entity)
-    check(valid_group?(group), :group)
+    check(id?(group), :group)
     check(is_nil(s.d.grants[body["group"]]) and is_nil(s.d.grants[group]), :busy)
 
     if body["group"] == group do
@@ -576,7 +611,7 @@ defmodule ActorSync.World do
         check(is_nil(s.d.grants[old["group"]]) and is_nil(s.d.grants[e["group"]]), :busy)
       end
     else
-      check(valid_group?(e["group"]), :entity)
+      check(id?(e["group"]), :entity)
       check(valid?(e["motion"]), :values)
       check(old == nil or old["group"] == e["group"], :identity)
     end

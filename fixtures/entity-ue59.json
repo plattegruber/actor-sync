@@ -1,0 +1,54 @@
+{
+  "versions":
+  {
+    "dredger": 1,
+    "winch": 1
+  },
+  "types":
+  {
+    "dredger":
+    {
+      "bindings": [
+        {
+          "field": "target_id",
+          "property": "TargetId",
+          "writer": "elixir",
+          "type": "string"
+        },
+        {
+          "field": "grapple_requested_open",
+          "property": "bRequestOpen",
+          "writer": "elixir",
+          "type": "boolean"
+        },
+        {
+          "field": "grapple_open",
+          "property": "bGrappleOpen",
+          "writer": "unreal_while_granted",
+          "type": "boolean"
+        }
+      ],
+      "commands": [],
+      "events": []
+    },
+    "winch":
+    {
+      "bindings": [
+        {
+          "field": "setpoint_m",
+          "property": "SetpointM",
+          "writer": "elixir",
+          "type": "double"
+        },
+        {
+          "field": "line_m",
+          "property": "LineM",
+          "writer": "unreal_while_granted",
+          "type": "double"
+        }
+      ],
+      "commands": [],
+      "events": []
+    }
+  }
+}

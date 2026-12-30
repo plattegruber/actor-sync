@@ -6,9 +6,23 @@ import unittest
 from unittest.mock import patch
 
 import engine
+import entity_game
 
 
 class EngineDriverTest(unittest.TestCase):
+    def test_typed_example_rejects_transient_drift_or_lost_attachment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "game.log"
+            ship = "ENTITY_SHIP dredger-07 comet-07 1 1 1 drift=0\n"
+            winch = "ENTITY_WINCH winch-07 dredger-07 8.00 8.00 1 drift=0\n"
+            for bad in [ship.replace("drift=0", "drift=1"), ship.replace("1 drift", "0 drift"),
+                        winch.replace("1 drift", "0 drift")]:
+                log.write_text(bad + ship + winch)
+                with self.assertRaises(AssertionError):
+                    entity_game.verify_entities(log, "comet-07 1 1", "8.00 8.00")
+            log.write_text(ship + winch)
+            entity_game.verify_entities(log, "comet-07 1 1", "8.00 8.00")
+
     def test_project_generation_is_isolated(self):
         with tempfile.TemporaryDirectory(prefix="actor sync ") as folder:
             project = engine.project(Path(folder), 4321)

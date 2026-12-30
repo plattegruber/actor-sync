@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Host:
+    script = "test/driver.exs"
+
     def __init__(self, folder, tank=False, mounted=False, siblings=False, fleet_ms=None, fleet_size=60):
         self.fleet_size = fleet_size
         self.fleet_ms = fleet_ms
@@ -35,7 +37,7 @@ class Host:
         mode = "siblings" if self.siblings else "mounted" if self.mounted else "tank"
         args = ["fleet", str(self.fleet_ms), str(self.fleet_size)] if self.fleet_ms else [mode] if self.tank else []
         self.process = subprocess.Popen(
-            [mix, "run", "test/driver.exs", str(self.path), str(self.port),
+            [mix, "run", self.script, str(self.path), str(self.port),
              *args],
             cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True, encoding="utf8", errors="replace",
@@ -110,3 +112,7 @@ class Host:
 
     def __exit__(self, *args):
         self.stop()
+
+
+class EntityHost(Host):
+    script = "test/entity_driver.exs"
