@@ -50,10 +50,10 @@ namespace
     {
         auto* Body = Root(C);
         if (!Body || !M || M->GetStringField(TEXT("frame"))!=TEXT("world") || M->GetNumberField(TEXT("origin"))!=0) return false;
-        FVector P,V,W;
-        const TArray<TSharedPtr<FJsonValue>>* Q;
+        FVector P(ForceInit), V(ForceInit), W(ForceInit);
+        const TArray<TSharedPtr<FJsonValue>>* Q = nullptr;
         if (!VectorField(M,TEXT("p"),P) || !VectorField(M,TEXT("v"),V) || !VectorField(M,TEXT("w"),W)
-            || !M->TryGetArrayField(TEXT("q"),Q) || Q->Num()!=4) return false;
+            || !M->TryGetArrayField(TEXT("q"),Q) || !Q || Q->Num()!=4) return false;
         FQuat Rotation((*Q)[0]->AsNumber(),(*Q)[1]->AsNumber(),(*Q)[2]->AsNumber(),(*Q)[3]->AsNumber());
         if (Rotation.ContainsNaN() || !Rotation.IsNormalized()) return false;
         PhysicsOff(C);
@@ -561,7 +561,8 @@ void UActorSyncWorld::Handle(const Json& M)
         if (!Bodies) { Failed=true; return; }
         for (const auto& Pair:Bodies->Values)
         {
-            auto* C=Bindings.FindRef(Pair.Key).Get();
+            const FString EntityId(*Pair.Key);
+            auto* C=Bindings.FindRef(EntityId).Get();
             if (!C || C->PhysicsOwner) continue;
             auto Motion=Pair.Value->AsObject();
             FVector P;
@@ -571,7 +572,7 @@ void UActorSyncWorld::Handle(const Json& M)
             if (Q.Num()!=4) { Failed=true; return; }
             FQuat R(Q[0]->AsNumber(),Q[1]->AsNumber(),Q[2]->AsNumber(),Q[3]->AsNumber());
             if (!R.IsNormalized() || R.ContainsNaN()) { Failed=true; return; }
-            Targets.Add(Pair.Key,FTransform(R,ActorSyncSpace::Local(P,FVector(GetWorld()->OriginLocation))));
+            Targets.Add(EntityId,FTransform(R,ActorSyncSpace::Local(P,FVector(GetWorld()->OriginLocation))));
         }
     }
     else if (Kind==TEXT("put") || Kind==TEXT("delete") || Kind==TEXT("leave") || Kind==TEXT("cursor"))
@@ -748,7 +749,7 @@ void UActorSyncWorld::Tick(float DeltaTime)
     }
 #if !UE_BUILD_SHIPPING
     if (GEngine && Settings->LocalDemo)
-        GEngine->AddOnScreenDebugMessage(GetUniqueID(),.2f,FColor::Cyan,
+        GEngine->AddOnScreenDebugMessage(static_cast<uint64>(GetUniqueID()),.2f,FColor::Cyan,
             FString::Printf(TEXT("Sync v1 %s %s %s | %d bound, %d grants | %.1f ms | queues %d/%d, coalesced %d | %s"),
             *Settings->WorldId,*Session,*Status,BindingCount,Leases.Num(),RoundTripMs,
             Link->Incoming.Load(),Link->Outgoing.Load(),Link->Coalesced,*LastError));
