@@ -97,6 +97,23 @@ class EngineDriverTest(unittest.TestCase):
                 log.write_text(text + pair + moving + ship + pair)
                 observe("outbound", "45.00 0 15.00 1", fresh_mount=True)
 
+    @patch("engine.Host")
+    def test_fleet_games_use_separate_empty_stores(self, host):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            earlier = root / "world.state"
+            earlier.write_bytes(b"earlier flight")
+            # Stop at the host constructor, before starting the game or VM.
+            host.side_effect = StopIteration
+            for run, interval, owners in [(8, 100, 40), (9, 200, 60)]:
+                with self.assertRaises(StopIteration):
+                    engine.fleet_game([], root, 4141, run, interval, owners)
+                store = root / f"fleet-{interval}"
+                host.assert_called_with(store, fleet_ms=interval)
+                self.assertEqual(list(store.iterdir()), [])
+                (store / "world.state").write_bytes(b"fleet")
+            self.assertEqual(earlier.read_bytes(), b"earlier flight")
+
     @patch("engine.subprocess.Popen")
     def test_fleet_counts_require_fresh_matching_observations(self, popen):
         popen.return_value.poll.return_value = None

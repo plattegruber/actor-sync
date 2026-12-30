@@ -214,7 +214,10 @@ def delayed_game(command, folder, project_file):
 
 def fleet_game(command, folder, port, run, interval, owners):
     # Independent handoffs, identical game and geometry, only the cadence changes.
-    host = Host(folder, fleet_ms=interval)
+    # Each cadence needs a fresh ship template, independent of prior flights.
+    store = folder / f"fleet-{interval}"
+    store.mkdir()
+    host = Host(store, fleet_ms=interval)
     host.port = port
     with host, game([*command, "-ProbeFleet"], folder, run) as observe:
         first = host.until(lambda s: s["owners"] == owners and s["minimum"] >= 1, 240)
