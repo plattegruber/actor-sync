@@ -9,14 +9,22 @@ namespace ActorSyncFields
         return Parent && Parent->TryGetObjectField(Name,Value) && Value ? *Value : Json{};
     }
 
-    static bool Compatible(FProperty* P, const FString& Type)
+    FString PropertyType(const FProperty* P)
     {
-        if (!P || P->ArrayDim != 1) return false;
-        if (Type == TEXT("boolean")) return P->IsA<FBoolProperty>();
-        if (Type == TEXT("double")) return P->IsA<FDoubleProperty>();
-        if (Type == TEXT("integer")) return P->IsA<FInt64Property>();
-        if (Type == TEXT("string") || Type == TEXT("entity_id")) return P->IsA<FStrProperty>();
-        return false;
+        if (!P) return TEXT("missing");
+        if (P->ArrayDim != 1) return TEXT("unsupported");
+        if (P->IsA<FBoolProperty>()) return TEXT("boolean");
+        if (P->IsA<FDoubleProperty>()) return TEXT("double");
+        if (P->IsA<FInt64Property>()) return TEXT("integer");
+        if (P->IsA<FStrProperty>()) return TEXT("string");
+        return TEXT("unsupported");
+    }
+
+    FString WriterName(EActorSyncWriter Writer)
+    {
+        if (Writer == EActorSyncWriter::Elixir) return TEXT("elixir");
+        if (Writer == EActorSyncWriter::UnrealWhileGranted) return TEXT("unreal_while_granted");
+        return TEXT("unset");
     }
 
     static bool ValidValue(const Json& Values, const FString& Key, const FString& Type)
@@ -52,8 +60,7 @@ namespace ActorSyncFields
             const auto Rule = Child(Schema,B.Field);
             if (!Rule) return Fail(B.Field,TEXT("unknown field"));
             const bool Delegated = B.Writer == EActorSyncWriter::UnrealWhileGranted;
-            const FString Actual = Delegated ? TEXT("unreal_while_granted") :
-                (B.Writer == EActorSyncWriter::Elixir ? TEXT("elixir") : TEXT("unset"));
+            const FString Actual = WriterName(B.Writer);
             const FString Expected = Rule->GetStringField(TEXT("writer"));
             if (Actual == TEXT("unset") || Actual != Expected)
                 return Fail(B.Field, B.Property.ToString() + TEXT(" expected writer ") +
@@ -61,7 +68,10 @@ namespace ActorSyncFields
             // Only local declarations select a property. Never intern a wire name.
             FProperty* P = FindFProperty<FProperty>(OwnerClass,B.Property);
             const FString Type = Rule->GetStringField(TEXT("type"));
-            if (!Compatible(P,Type)) return Fail(B.Field,TEXT("missing or incompatible property ")+B.Property.ToString());
+            const FString LocalType = PropertyType(P);
+            if (!P || LocalType == TEXT("unsupported") ||
+                (LocalType != Type && !(Type == TEXT("entity_id") && LocalType == TEXT("string"))))
+                return Fail(B.Field,TEXT("missing or incompatible property ")+B.Property.ToString());
             if ((!Grant || Delegated) && !ValidValue(Values,B.Field,Type))
                 return Fail(B.Field,TEXT("missing or incompatible value"));
             Keys.Add(B.Field);

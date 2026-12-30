@@ -146,21 +146,10 @@ defmodule ActorSync.World do
       )
 
     # Adapters can also seed a world directly from load/1.
-    entities = Map.new(d.entities, fn {id, e} -> {id, resolve_group(d.entities, e)} end)
-    d = %{d | entities: entities}
+    d = %{d | entities: resolve_groups(d.entities)}
 
     for {id, e} <- d.entities do
-      unless id?(id) and id == e["entity_id"] and valid_group?(e["group"]) do
-        throw({:invalid_store, id, :identity_or_group})
-      end
-
-      if child?(e) and not valid_child?(d.entities, e) do
-        throw({:invalid_store, id, :invalid_parent})
-      end
-
-      unless child?(e) or valid?(e["motion"]) do
-        throw({:invalid_store, id, :motion})
-      end
+      if error = shape_error(d.entities, id, e), do: throw({:invalid_store, id, error})
 
       schema = s.types[e["type"]]
 
@@ -194,6 +183,21 @@ defmodule ActorSync.World do
     end
   catch
     {:invalid_store, _, _} = error -> {:error, error}
+  end
+
+  @doc false
+  def resolve_groups(entities) do
+    Map.new(entities, fn {id, e} -> {id, resolve_group(entities, e)} end)
+  end
+
+  @doc false
+  def shape_error(entities, id, e) do
+    cond do
+      not (id?(id) and id == e["entity_id"] and valid_group?(e["group"])) -> :identity_or_group
+      child?(e) and not valid_child?(entities, e) -> :invalid_parent
+      not child?(e) and not valid?(e["motion"]) -> :motion
+      true -> nil
+    end
   end
 
   defp child?(e), do: Map.has_key?(e, "parent_id")

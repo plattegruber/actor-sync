@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -263,6 +264,18 @@ def growing_fleet(command, folder, port):
     return dict(initial=initial, first=first, last=last)
 
 
+def check_bindings(command, folder):
+    export = folder / "bindings.json"
+    subprocess.run([*command, "-run=ActorSyncExport", f"-Output={export}"],
+                   check=True, timeout=900)
+    mix = shutil.which("mix.bat" if os.name == "nt" else "mix")
+    if not mix:
+        raise RuntimeError("Add Elixir 1.18 and OTP 27 to PATH first.")
+    subprocess.run([mix, "actor_sync.check", "examples/preflight.exs"],
+                   cwd=ROOT, env=dict(os.environ, ACTOR_SYNC_EXPORT=str(export)),
+                   check=True, timeout=120)
+
+
 def run(root):
     target, build, editor = paths(root, platform.system())
     folder = Path(tempfile.mkdtemp(prefix="ActorSync-"))
@@ -272,6 +285,7 @@ def run(root):
     subprocess.run([str(build), "ProbeEditor", target, "Development",
                     f"-Project={file}", "-WaitMutex"], check=True)
     command = [str(editor), str(file), "-unattended", "-NullRHI", "-nosound", "-NoSplash"]
+    check_bindings(command, folder)
     report = folder / "automation"
     subprocess.run([*command, f"-ActorSyncFixture={ROOT / 'fixtures/v1.json'}",
                     "-ExecCmds=Automation RunTests ActorSync.Protocol.V1",

@@ -26,7 +26,7 @@ python3 test/engine.py "/path/to/Unreal"
 
 ## What the runner does
 
-It prints the path to a new temporary test folder, copies the plugin and a minimal C++ project there, and builds the Development Editor target. It runs the shared fixture through Unreal Automation and requires a report containing exactly one successful ActorSync.Protocol.V1 test. The first build and shader initialization may take time.
+It prints the path to a new temporary test folder, copies the plugin and a minimal C++ project there, and builds the Development Editor target. Before launching a game, the ActorSyncExport commandlet writes bindings.json and the runner checks it against the demo type registrations. It runs the shared fixture through Unreal Automation and requires a report containing exactly one successful ActorSync.Protocol.V1 test. The first build and shader initialization may take time.
 
 It then launches a headless standalone game on the engine's Entry map. Only the standalone test games receive a 60 FPS cap. The runner compares X displacement with elapsed checkpoint time over at least three seconds, requiring 10 ± 0.5 m/s. The first and cruise records in result.json preserve that comparison.
 

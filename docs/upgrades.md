@@ -42,3 +42,36 @@ options = Keyword.put(options, :compatible_types, %{"fuel_tank" => prior})
 Exact versions remain the default. Each type supports one explicit older declaration with identical existing fields, writers, binding policy, delegated set, commands, events and other schema metadata. Only additions owned by Elixir qualify. A schema rejection reports the type and host and client versions. The host trusts the application's archived declaration. Never reconstruct it from a peer request.
 
 A newer game connecting to an older host, changed units, removed fields, new required types or changes to delegated data require a coordinated deployment. Migrate persisted data separately. Never downgrade the store by pointing old code at a newer snapshot.
+
+## Offline compatibility check
+
+Build the editor target with ActorSync enabled. Configure a version and representative class for each type, including placed-only types. The commandlet loads all mapped classes without starting play. It reads native default subobjects and Blueprint component templates, including inherited templates. It requires a single Actor Sync Component matching the type key. Dynamically created components, placed instance overrides and gameplay behavior still need in-engine checks.
+
+```sh
+"$EDITOR" "$PROJECT" -run=ActorSyncExport -unattended -NullRHI -nosound -Output="$PWD/bindings.json"
+export ACTOR_SYNC_EXPORT="$PWD/bindings.json"
+mix compile
+mix actor_sync.check examples/preflight.exs
+mix actor_sync.check examples/preflight.exs --json > report.json
+```
+
+The demo script compares both Probe types with the same host release. For CI, supply a trusted Elixir script returning the following map. Archive the real released registry alongside the build. Use a read-only adapter to load a copy of the candidate snapshot. Omit `:snapshot` for client checks alone and `:compatible_types` for exact versions.
+
+```elixir
+%{
+  released: MyApp.Previous.types(),
+  candidate: MyApp.Current.types(),
+  compatible_types: MyApp.Current.compatible_types(),
+  game: File.read!("bindings.json") |> JSON.decode!(),
+  snapshot: MyApp.ReadOnlySnapshot.load()
+}
+```
+
+The script runs as code in the Mix process. Keep it free of startup, writes and logging. The checker never binds a socket, invokes a migration, or emits credentials, IDs or stored property values. It expects the same atom-keyed snapshot with string-keyed entities as the host. Both `ActorSync.Preflight.check/1` and the task return all detected differences. JSON includes the type, field, reason, versions and optional entity counts. Each migration finding counts affected records independently. The same tank can require both a version change and a new field.
+
+- `client` indicates an incompatible version or binding, including missing reflected properties, mismatched writers, duplicate targets and missing event or command names.
+- `migration` describes incompatible stored data. With no snapshot the tool cannot count or validate stored rows. A version change requires migration of old rows.
+- `review` flags changes such as a changed contract without a version bump, a removed field or changed semantics. Add a metadata map such as `semantics: %{"fuel" => "liters"}` to each relevant type. The tool cannot infer units from a double.
+- `info` records additions and version changes. Renaming a local property while keeping a correct explicit binding is compatible.
+
+Exit status is zero only for compatible inputs with no outstanding review or migration findings. Use the migration dry run separately for startup checks on the target world, including its simulation clock and welcome packet budget. A release that changes behavior still needs application tests.
