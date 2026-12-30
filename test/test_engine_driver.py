@@ -28,6 +28,16 @@ class EngineDriverTest(unittest.TestCase):
             (path / "index.json").write_text(json.dumps({"tests": [fixture]}))
             engine.verify_report(path)
 
+    def test_flight_speed_uses_displacement_and_checkpoint_time(self):
+        def state(at, x):
+            motion = {"at": at, "p": [x, 0, 0], "v": [10, 0, 0]}
+            return {"session": "one", "owner": "physics", "ship": {"motion": motion}}
+
+        start = state(1000, 100)
+        self.assertAlmostEqual(engine.verify_speed(start, state(4000, 130)), 10)
+        with self.assertRaisesRegex(AssertionError, "Expected 10 m/s"):
+            engine.verify_speed(start, state(7011, 177.456))
+
     def test_missing_engine_stops_before_build(self):
         with tempfile.TemporaryDirectory() as folder:
             for system in ["Windows", "Darwin", "Linux"]:

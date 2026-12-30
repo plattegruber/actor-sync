@@ -4,10 +4,14 @@ Run `mix test --warnings-as-errors`, `bash test/space.sh` and the two-shell smok
 
 ## Evidence from Linux loopback
 
-- The 31 ExUnit cases passed twice with seeds 967985 and 0. One case checks 800 generated packets over 20 sessions against a position oracle. Another suspends the connection process and verifies eviction and recovery to revision 270. Test ordering varies with the seed. The generated trace uses its own fixed random seed.
+- The 34 ExUnit cases include checks for long heartbeat intervals, accelerated clocks and checkpoint-gated delivery. One case checks 800 generated packets over 20 sessions against a position oracle. Another suspends the connection process and verifies eviction and recovery to revision 270. Test ordering varies with the seed. The generated trace uses its own fixed random seed.
 - `python3 test/faults.py` passed on disposable local processes. Killing the Python writer led to one moving ship and stale-token rejection. Killing the BEAM VM immediately before saving an event left a pending report on replay. Killing it immediately after replacement but before acknowledgement yielded one delivery even after retransmission under a second event ID. These are process failures with the filesystem intact. No power loss was simulated.
 - `bash test/space.sh` passed with g++ against the exact plugin headers for coordinates, lease cutoff and revision tracking. It checks missing items, duplicates, a dropped revision, resync, 1,000 staged rows and the exact JSON integer boundary.
-- `python3 test/test_engine_driver.py` passed three harness checks for project generation, missing engines and report parsing. Unreal code did not run during these checks.
+- `python3 test/test_engine_driver.py` covers project generation, missing engines, report parsing and rejection of a 12.89 m/s flight reporting 10 m/s. Unreal code did not run during these checks.
+
+## Windows test report
+
+[Issue #5](https://github.com/plattegruber/actor-sync/issues/5) records the Win64 UE 5.9.0 compiler findings. [Issue #6](https://github.com/plattegruber/actor-sync/issues/6) reports that both patches together passed Unreal Automation and all three standalone sessions, including recovery and group visibility retry. Measured flight speed was 10.017 m/s at the test cap. The uncapped NullRHI run on that machine measured 12.886 m/s. Rendered and packaged games need their own timing checks.
 
 ## Engine checks still to run
 

@@ -2,7 +2,7 @@
 
 An Elixir authority service and an Unreal Engine plugin for persistent rigid bodies. The example follows one vessel named Kite, initially 100 m along +X, traveling at 10 m/s. No Loom installation, game project, database or Hex package is needed for the server.
 
-**Prototype status** — Elixir 1.18.3 on OTP 27 was tested on Linux. Unreal 5.5 desktop is the target. The plugin has not been built or run in Unreal. Use [the local Unreal runner](LOCAL-UNREAL.md) to build a disposable project and test your installed version. See [the test matrix](docs/checks.md), [protocol and design decision](docs/protocol.md) and [measurements](docs/benchmarks.md).
+**Prototype status** — Elixir 1.18.3 on OTP 27 was tested on Linux. Testers reported a successful Win64 UE 5.9.0 build and three headless sessions with the fixes for issues [#5](https://github.com/plattegruber/actor-sync/issues/5) and [#6](https://github.com/plattegruber/actor-sync/issues/6). UE 5.5 and rendered gameplay remain unverified. Use [the local Unreal runner](LOCAL-UNREAL.md) to build a disposable project and test your installed version. See [the test matrix](docs/checks.md), [protocol and design decision](docs/protocol.md) and [measurements](docs/benchmarks.md).
 
 ## Start the demo
 

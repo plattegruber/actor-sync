@@ -1,8 +1,8 @@
 # Verify on your own Unreal installation
 
-Use a local machine with the Unreal Editor and the C++ toolchain required by that installed engine version. The test also needs Python 3.10 or newer and Elixir 1.18 with Erlang/OTP 27 on PATH. No third-party Python or Mix packages are needed. The original target was UE 5.5. Compatibility with other versions, including 5.9, is unverified.
+Use a local machine with the Unreal Editor and the C++ toolchain required by that installed engine version. The test also needs Python 3.10 or newer and Elixir 1.18 with Erlang/OTP 27 on PATH. No third-party Python or Mix packages are needed. The reported Win64 run used UE 5.9.0. The original UE 5.5 target still needs validation.
 
-Extract the ZIP into a short local path. Open a terminal in the extracted folder containing mix.exs. Close any running instances of this test project. You can leave your own game projects untouched. Do not run the cloud demo for this check. The runner starts its own local service.
+Use a recent checkout of main or extract its ZIP into a short local path. Open a terminal in the folder containing mix.exs. Close any running instances of this test project. You can leave your own game projects untouched. Do not run the cloud demo for this check. The runner starts its own local service.
 
 ## Windows PowerShell
 
@@ -28,7 +28,9 @@ python3 test/engine.py "/path/to/Unreal"
 
 It prints the path to a new temporary test folder, copies the plugin and a minimal C++ project there, and builds the Development Editor target. It runs the shared fixture through Unreal Automation and requires a report containing exactly one successful ActorSync.Protocol.V1 test. The first build and shader initialization may take time.
 
-It then launches a headless standalone game on the engine's Entry map. A game module counts vessel Actors, observes their movement, and requests a single cargo delivery. The runner checks host checkpoints and the shipment ledger, changes the mission from Elixir, and waits for the Actor to observe the change. **It force-terminates only the game processes it starts.** The service must resume from the checkpoint within 1 cm of the constant-velocity reference. A fresh game session must see a moving owner with the changed mission and only one delivery. A third game starts with a hidden tow partner. After the initial refusal, the host reveals the partner. The same session must acquire both ships and send checkpoints without a manual resume. The test leaves its temporary project and logs on disk.
+It then launches a headless standalone game on the engine's Entry map. Only the standalone test games receive a 60 FPS cap. The runner compares X displacement with elapsed checkpoint time over at least three seconds, requiring 10 ± 0.5 m/s. The first and cruise records in result.json preserve that comparison.
+
+A game module counts vessel Actors, observes their movement, and requests a single cargo delivery. The runner checks host checkpoints and the shipment ledger, changes the mission from Elixir, and waits for the Actor to observe the change. **It force-terminates only the game processes it starts.** The service must resume from the checkpoint within 1 cm of the constant-velocity reference. A fresh game session must see a moving owner with the changed mission and only one delivery. A third game starts with a hidden tow partner. After the initial refusal, the host reveals the partner. The same session must acquire both ships and send checkpoints without a manual resume. The test leaves its temporary project and logs on disk.
 
 Success requires an exit code of zero, the final PASS line and a new result.json inside that run's printed folder. A missing prerequisite, build error, missing report, timeout or interrupted process provides no pass. Keep the first error, the engine version from Engine/Build/Build.version, automation/index.json, flight-1.log, flight-2.log, flight-3.log and result.json as available. Review logs for private paths or identifiers before sharing. The generated folder may be removed after preserving the evidence.
 

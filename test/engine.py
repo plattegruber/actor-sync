@@ -50,10 +50,23 @@ def verify_report(folder):
     assert len(matches) == 1 and matches[0]["state"] == "Success", matches
 
 
+def verify_speed(start, end):
+    """Compare two accepted checkpoints from the demo's constant 10 m/s flight."""
+    assert start["session"] == end["session"] and end["owner"] == "physics"
+    a, b = (state["ship"]["motion"] for state in (start, end))
+    elapsed = (b["at"] - a["at"]) / 1000
+    assert elapsed >= 3, elapsed
+    speed = (b["p"][0] - a["p"][0]) / elapsed
+    # Allow for frame and checkpoint timing jitter on a busy test machine.
+    assert abs(speed - 10) <= .5, f"Expected 10 m/s, observed {speed:.3f} m/s"
+    return speed
+
+
 @contextmanager
 def game(command, folder, run):
     log = folder / f"flight-{run}.log"
     game_process = subprocess.Popen([*command, "/Engine/Maps/Entry", "-game",
+                                     "-ExecCmds=t.MaxFPS 60",
                                      "-forcelogflush", f"-abslog={log}"])
     try:
         def observed(mission, timeout=30):
@@ -96,6 +109,9 @@ def run(root):
             observe("outbound")
             delivered = host.until(lambda s: s["deliveries"] == ["shipment-1"], 45)
             assert delivered["reports"] == 1
+            target = first["ship"]["motion"]["at"] + 3000
+            cruise = host.until(lambda s: s["ship"]["motion"]["at"] >= target)
+            print(f"Unreal flight speed: {verify_speed(first, cruise):.3f} m/s")
             host.ask("mission")
             observe("return")
         last = host.until(lambda s: not s["connected"])
@@ -123,7 +139,7 @@ def run(root):
             assert coupled["session"] == hidden["session"]
             assert sorted(coupled["members"]) == ["ship", "tow"]
             assert coupled["rejections"] == 1
-        evidence = dict(first=first, last=last, recovered=recovered, second=second,
+        evidence = dict(first=first, cruise=cruise, last=last, recovered=recovered, second=second,
                         hidden=hidden, coupled=coupled)
         (folder / "result.json").write_text(json.dumps(evidence, indent=2))
     print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, re-entry and group visibility retry")
