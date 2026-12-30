@@ -11,7 +11,7 @@ Run `mix test --warnings-as-errors`, `bash test/space.sh` and the two-shell smok
 - `bash test/space.sh` passed with g++ against the exact plugin headers for coordinates, lease cutoff and revision tracking. It checks overlapping pings at 1,120 ms RTT, expired and prior-session responses, missing items, duplicates, a dropped revision, resync, 1,000 staged rows and the exact JSON integer boundary.
 - `python3 test/test_engine_driver.py` covers project generation, missing engines, report parsing, rejection of stale observations after host restart and rejection of a 12.89 m/s flight reporting 10 m/s. Unreal code did not run during these checks.
 
-- `python3 test/capacity.py` exercised 60 independent groups with a disposable in-memory adapter. The 100 ms run retained 40 grants, returning capacity for 20. At 200 ms all 60 remained granted. The ExUnit test releases a slot, admits a replacement and confirms a stalled group still expires.
+- `python3 test/capacity.py` exercised 60 independent groups with a disposable in-memory adapter. The 100 ms run retained 40 grants, returning capacity for 20. At 200 ms all 60 remained granted. A third run adds 21 groups to a running set of 39 and checks the progress of all original grants and the deferred bodies. The ExUnit test releases a slot, admits a replacement and confirms a stalled group still expires.
 
 ## Windows test report
 
@@ -25,7 +25,7 @@ Run `mix test --warnings-as-errors`, `bash test/space.sh` and the two-shell smok
 
 [Testers verified all six games on 7f4d9fb](https://github.com/plattegruber/actor-sync/issues/8#issuecomment-8210310011), including one body, three IDs and zero rejections. Their separate packaged Win64 Development run on da40a91 passed all five scenarios at 10.020 m/s with NullRHI. The additional endurance test survived 12 host and four game kills in 440 seconds. Rendering, Shipping and Blueprint-only builds remain unverified.
 
-[All seven games passed on 9b37683](https://github.com/plattegruber/actor-sync/issues/9#issuecomment-8210501541). An independent stepped-delay flight saw all 20 pongs at 1,120 ms RTT in one continuous session. Suppressing every pong caused takeover in 3.747 seconds. [The Windows registry check](https://github.com/plattegruber/actor-sync/issues/10#issuecomment-8210431761) also confirmed rejection of the oversized catalog before modifying the store. The new fleet games await validation.
+[All seven games passed on 9b37683](https://github.com/plattegruber/actor-sync/issues/9#issuecomment-8210501541). An independent stepped-delay flight saw all 20 pongs at 1,120 ms RTT in one continuous session. Suppressing every pong caused takeover in 3.747 seconds. [The Windows registry check](https://github.com/plattegruber/actor-sync/issues/10#issuecomment-8210431761) also confirmed rejection of the oversized catalog before modifying the store. [All nine games passed together on 7ef72be](https://github.com/plattegruber/actor-sync/issues/12#issuecomment-8210822919), with 40 owners at 100 ms and 60 at 200 ms. Testers also verified live additions in a packaged Development game. The new tenth game adds that scenario to the runner and awaits a combined run.
 
 ## Engine checks still to run
 

@@ -237,6 +237,32 @@ def fleet_game(command, folder, port, run, interval, owners):
     return dict(interval=interval, first=first, last=last)
 
 
+def growing_fleet(command, folder, port):
+    store = folder / "growing-fleet"
+    store.mkdir()
+    host = Host(store, fleet_ms=100, fleet_size=39)
+    host.port = port
+    with host, game([*command, "-ProbeFleet"], folder, 10) as observe:
+        initial = host.until(lambda s: s["owners"] == 39 and s["minimum"] >= 3, 240)
+        observe(fleet=(39, 39, 0), mark=True)
+        assert host.ask("grow") == {"added": 21}
+        first = host.until(lambda s: s["owners"] == 40 and s["minimum"] >= 3)
+        assert len(first["deferred"]) == 20
+        observe(fleet=(60, 40, 20), mark=True)
+        deadline = time.monotonic() + 16
+        while True:
+            last = host.ask()
+            assert last["session"] == initial["session"] and last["owners"] == 40, last
+            assert last["original_progress"] >= 0 and last["rejections"] == first["rejections"], last
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(.25)
+        assert last["original_progress"] >= 100
+        assert all(last["deferred"][key] - x > 150 for key, x in first["deferred"].items())
+        observe(fleet=(60, 40, 20))
+    return dict(initial=initial, first=first, last=last)
+
+
 def run(root):
     target, build, editor = paths(root, platform.system())
     folder = Path(tempfile.mkdtemp(prefix="ActorSync-"))
@@ -322,6 +348,7 @@ def run(root):
     evidence["delayed"] = delayed_game(command, folder, file)
     evidence["fleet"] = [fleet_game(command, folder, host.port, 8, 100, 40),
                          fleet_game(command, folder, host.port, 9, 200, 60)]
+    evidence["growing"] = growing_fleet(command, folder, host.port)
     (folder / "result.json").write_text(json.dumps(evidence, indent=2))
     print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, valve fallback, live host restart, re-entry, group visibility retry mounted sibling recovery delayed heartbeat replies and fleet capacity")
 

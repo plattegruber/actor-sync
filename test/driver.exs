@@ -4,11 +4,11 @@ Code.require_file("../examples/demo.exs", __DIR__)
 # clients can trigger these barriers over the network.
 defmodule Driver do
   # A disposable in-memory store isolates transport cadence from disk latency.
-  def fleet(path) do
+  def fleet(path, count) do
     ship = Demo.load(path).entities["ship"]
 
     entities =
-      Map.new(1..60, fn i ->
+      Map.new(1..count, fn i ->
         id = "body-#{i}"
         e = %{ship | "entity_id" => id, "group" => id}
         {id, put_in(e, ["motion", "p"], [100.0, i * 4.0, 0.0])}
@@ -17,6 +17,22 @@ defmodule Driver do
     :ets.new(:fleet, [:named_table, :public])
     :ok = save(:fleet, %{entities: entities})
     :fleet
+  end
+
+  def grow_fleet do
+    grants = load(:fleet).grants
+    39 = map_size(grants)
+    # Track continuity inside the driver. Never export grant tokens to logs.
+    Process.put(:original, grants)
+    ship = ActorSync.status(Demo.World).entities["body-1"]
+
+    for i <- 40..60 do
+      id = "body-#{i}"
+      e = %{ship | "entity_id" => id, "group" => id}
+      :ok = ActorSync.put(Demo.World, put_in(e, ["motion", "p"], [100.0, i * 4.0, 0.0]))
+    end
+
+    reply(%{added: 21})
   end
 
   def load(:fleet), do: :ets.lookup_element(:fleet, :state, 2)
@@ -48,7 +64,18 @@ defmodule Driver do
 
   def status(:fleet) do
     s = ActorSync.status(Demo.World)
-    seqs = Enum.map(load(:fleet).grants, fn {_, grant} -> grant.seq end)
+    grants = load(:fleet).grants
+    seqs = Enum.map(grants, fn {_, grant} -> grant.seq end)
+
+    progress =
+      for {id, old} <- Process.get(:original, %{}) do
+        case grants[id] do
+          %{token: token, seq: seq} when token == old.token -> seq - old.seq
+          _ -> -1
+        end
+      end
+
+    deferred = for {id, :host} <- s.owners, into: %{}, do: {id, hd(s.entities[id]["motion"]["p"])}
     {_, queue} = s.queue || {:message_queue_len, 0}
 
     %{
@@ -59,6 +86,8 @@ defmodule Driver do
       count: map_size(s.entities),
       queue: queue,
       rejections: s.rejections,
+      deferred: deferred,
+      original_progress: Enum.min(progress, fn -> nil end),
       minimum: Enum.min(seqs, fn -> 0 end)
     }
   end
@@ -96,8 +125,14 @@ tank = mounted or args == ["tank"]
 
 {store, interval} =
   case args do
-    ["fleet", cadence] -> {Driver.fleet(path), String.to_integer(cadence)}
-    _ -> {path, 100}
+    ["fleet", cadence] ->
+      {Driver.fleet(path, 60), String.to_integer(cadence)}
+
+    ["fleet", cadence, count] ->
+      {Driver.fleet(path, String.to_integer(count)), String.to_integer(cadence)}
+
+    _ ->
+      {path, 100}
   end
 
 opts =
@@ -126,6 +161,9 @@ Driver.reply(%{listening: true})
 
 for line <- IO.stream(:stdio, :line) do
   case String.trim(line) do
+    "grow" when store == :fleet ->
+      Driver.grow_fleet()
+
     "status" ->
       Driver.reply(Driver.status(store))
 
