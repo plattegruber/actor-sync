@@ -1,6 +1,7 @@
 #include "ActorSync.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "ActorSyncSpace.h"
+#include "ActorSyncFields.h"
 #include "Link.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
@@ -38,6 +39,38 @@ bool FActorSyncWireTest::RunTest(const FString& Parameters)
     auto Fault=Fixture->GetObjectField(TEXT("partition"));
     TestFalse(TEXT("partition stops simulation"),ActorSyncSpace::LeaseSafe(
         Fault->GetNumberField(TEXT("return"))/1000.,0.,Fault->GetNumberField(TEXT("expires"))/1000.));
+    // Resolve against a reflected test class without spawning an Actor in
+    // the editor world. The live install uses the same validation function.
+    auto* C = NewObject<UActorSyncComponent>();
+    C->TypeKey = TEXT("example");
+    const FName Target = GET_MEMBER_NAME_CHECKED(UActorSyncComponent, PersistentId);
+    C->Bindings.Emplace(TEXT("label"),Target,EActorSyncWriter::Elixir);
+    auto Contracts = ActorWire::Parse(TEXT(R"({"example":{"label":{"writer":"elixir","type":"string"}}})"));
+    auto Values = ActorWire::Parse(TEXT(R"({"label":"initial"})"));
+    FString Error;
+    TArray<FProperty*> Resolved;
+    auto Valid = [&]() {
+        Error.Reset();
+        return ActorSyncFields::Resolve(*C,C->GetClass(),Contracts,Values,false,Resolved,Error);
+    };
+    TestTrue(TEXT("explicit matching binding"),Valid());
+    C->Bindings[0].Writer = EActorSyncWriter::Unset;
+    TestFalse(TEXT("missing authority"),Valid());
+    TestTrue(TEXT("diagnostic includes type and field"),Error.Contains(TEXT("example.label")));
+    C->Bindings[0].Writer = EActorSyncWriter::UnrealWhileGranted;
+    TestFalse(TEXT("conflicting authority"),Valid());
+    TestTrue(TEXT("diagnostic names local property and both writers"),
+        Error.Contains(TEXT("PersistentId expected writer elixir, actual writer unreal_while_granted")));
+    C->Bindings[0].Writer = EActorSyncWriter::Elixir;
+    C->Bindings[0].Property = GET_MEMBER_NAME_CHECKED(UActorSyncComponent, Bound);
+    TestFalse(TEXT("property type mismatch"),Valid());
+    C->Bindings[0].Property = NAME_None;
+    TestFalse(TEXT("missing property"),Valid());
+    C->Bindings[0].Property = Target;
+    C->Bindings.Emplace(TEXT("label"),Target,EActorSyncWriter::Elixir);
+    TestFalse(TEXT("duplicate destination"),Valid());
+    C->Bindings.Reset();
+    TestFalse(TEXT("missing binding"),Valid());
     return true;
 }
 #endif

@@ -39,7 +39,18 @@ struct ACTORSYNC_API FActorSyncBinding
         : Field(Key), Property(Target), Writer(Authority) {}
 };
 
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FSyncCommand, FString, RequestId, FString, Name, FString, TargetId);
+// Flat, explicitly named scalar arguments. The host validates its declared
+// schema. No wire name is ever used for reflected function dispatch.
+USTRUCT(BlueprintType)
+struct ACTORSYNC_API FActorSyncArguments
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync") TMap<FString,FString> Strings;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync") TMap<FString,double> Numbers;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync") TMap<FString,bool> Flags;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FSyncCommand, FString, RequestId, FString, Name, const FActorSyncArguments&, Arguments);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FSyncNotice, FString, Detail);
 
 UCLASS(ClassGroup=Networking, meta=(BlueprintSpawnableComponent))
@@ -48,18 +59,17 @@ class ACTORSYNC_API UActorSyncComponent : public UActorComponent
     GENERATED_BODY()
 public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync", meta=(ExposeOnSpawn=true)) FString PersistentId;
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync") FString TypeKey = TEXT("vessel");
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync") FString TypeKey;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync") bool RequestPhysics = true;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Sync") TArray<FActorSyncBinding> Bindings;
     UPROPERTY(BlueprintReadOnly, Category="Sync") bool Bound = false;
     UPROPERTY(BlueprintReadOnly, Category="Sync") bool PhysicsOwner = false;
-    UPROPERTY(BlueprintReadOnly, Category="Sync") FString Callsign;
-    UPROPERTY(BlueprintReadOnly, Category="Sync") FString Mission;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Sync") TArray<FString> Commands;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Sync") TArray<FString> Events;
     UPROPERTY(BlueprintReadOnly, Category="Sync") int64 Revision = 0;
     UPROPERTY(BlueprintAssignable, Category="Sync") FSyncCommand OnCommand;
     UPROPERTY(BlueprintAssignable, Category="Sync") FSyncNotice OnState;
-    UFUNCTION(BlueprintCallable, Category="Sync") FString CargoArrived(const FString& ShipmentId);
-    UFUNCTION(BlueprintCallable, Category="Sync") FString CableSnapped(const FString& CableId);
+    UFUNCTION(BlueprintCallable, Category="Sync") FString ReportEvent(const FString& EventName, const FActorSyncArguments& Arguments);
     UFUNCTION(BlueprintCallable, Category="Sync") void Complete(const FString& RequestId, const FString& Result);
     UFUNCTION(BlueprintCallable, Category="Sync") void ReleasePhysics();
     UFUNCTION(BlueprintCallable, Category="Sync") void AcquirePhysics();
@@ -67,14 +77,6 @@ public:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     virtual void OnUnregister() override;
-};
-
-UCLASS()
-class ACTORSYNC_API AActorSyncVessel : public AActor
-{
-    GENERATED_BODY()
-public:
-    AActorSyncVessel();
 };
 
 struct FActorSyncLink;
@@ -106,7 +108,7 @@ public:
     UFUNCTION(BlueprintCallable, Category="Sync") void RequestCreation(const FString& RequestId, const FString& TypeKey);
     void Register(UActorSyncComponent* C);
     void Unregister(UActorSyncComponent* C);
-    FString Report(UActorSyncComponent* C, const FString& Event, const FString& Field, const FString& Value);
+    FString Report(UActorSyncComponent* C, const FString& Event, const FActorSyncArguments& Arguments);
     void Complete(const FString& Request, const FString& Result);
     void Release(const FString& Group);
     void Resume(const FString& Group);

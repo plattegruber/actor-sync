@@ -41,12 +41,14 @@ defmodule ActorSync.Host do
   Host-owned durable state. load returns a map with entities keyed by persistent ID.
   save must atomically persist the entire updated map or raise. advance and
   report are pure. Resolve a registered entity by ID outside these callbacks
-  and publish replacements through ActorSync.put/2.
+  and publish replacements through ActorSync.put/2. Return {state, result}
+  for application records or {:patch, fields, result} for an atomic change
+  to the reporting entity. The patch uses the same checks as put_fields/3.
   """
   @callback load(term()) :: map()
   @callback save(term(), map()) :: :ok
   @callback advance(map(), integer(), atom()) :: map()
   @callback create(map(), map()) :: {:ok, map()} | :deny
   @optional_callbacks create: 2
-  @callback report(map(), map(), atom()) :: {map(), term()}
+  @callback report(map(), map(), atom()) :: {map(), term()} | {:patch, map(), term()}
 end

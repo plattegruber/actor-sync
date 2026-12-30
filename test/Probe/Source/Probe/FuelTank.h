@@ -11,6 +11,7 @@ class AFuelTank : public AActor
     GENERATED_BODY()
 public:
     AFuelTank();
+    UFUNCTION(BlueprintCallable, Category="Tank") FString RequestRefill(double Liters);
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Tank") TObjectPtr<UActorSyncComponent> Sync;
     UPROPERTY(BlueprintReadOnly, Category="Tank") double FuelRemaining = 0.;
     UPROPERTY(BlueprintReadOnly, Category="Tank") bool WantsValveOpen = false;

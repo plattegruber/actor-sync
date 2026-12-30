@@ -76,7 +76,36 @@ def crash_during_edit(host, phase):
     print(f"PASS host killed {phase} offline edit commit, consistent snapshot and fresh grant")
 
 
+def commands_and_refill(host):
+    with host:
+        peer = TankPeer(host)
+        peer.sample(peer.grant, False)
+        host.until(lambda s: s["tank_seq"] == 1)
+        host.process.stdin.write("capture\n")
+        host.process.stdin.flush()
+        command = peer.read("command")
+        assert command["name"] == "begin_capture" and command["args"] == {"target_id": "payload"}
+        peer.send("receipt", ref=command["id"])
+        peer.send("result", ref=command["id"], result="target_set")
+        assert host.reply() == {"capture": "target_set"}
+        assert host.ask("consume") == {"consumed": True}
+        assert peer.read("put")["entity"]["fields"]["fuel_liters"] == 75
+        refill = dict(id="button", entity_id="tank-1", name="request_refill", args={"liters": 10},
+                      at=peer.grant["at"], token=peer.grant["token"])
+        peer.send("event", **refill)
+        assert peer.read("put")["entity"]["fields"]["fuel_liters"] == 85
+        assert peer.read("committed")["result"] == "refilled"
+        peer.send("event", **refill)
+        assert peer.read("committed")["result"] == "refilled"
+        state = host.ask()
+        assert state["tank"]["fuel_liters"] == 85 and state["reports"] == 1
+        peer.close()
+    print("PASS vessel command, tank refill and duplicate receipt without a second edit")
+
+
 def run():
+    with tempfile.TemporaryDirectory() as folder:
+        commands_and_refill(Host(folder, tank=True))
     with tempfile.TemporaryDirectory() as folder, Host(folder, tank=True) as host:
         old = disconnect_open(host)
         assert host.ask("fallback") == {"closed": True}

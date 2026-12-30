@@ -22,7 +22,7 @@ command(entity_id,name,args,deadline,expected) uses id as request key. receipt a
 
 ## Wire details
 
-All messages use the envelope above, including errors. The normative peer examples are in [the independent client](../examples/smoke.py) and [v1 fixture](../fixtures/v1.json). Sequence numbers start at 1. Session and grant tokens are random 144-bit base64url strings. Names and IDs compare exactly, with no normalization. Each endpoint is scoped to one world. A key authenticates that world's single physics role. The plugin accepts only the configured classes and the built-in demo mapping. Only registered typed arguments and full eight-key motion objects are valid writes. Finite vector entries must have absolute magnitude below 10^15 and quaternion squared length must differ from 1 by less than 10^-5.
+All messages use the envelope above, including errors. The normative peer examples are in [the independent client](../examples/smoke.py) and [v1 fixture](../fixtures/v1.json). Sequence numbers start at 1. Session and grant tokens are random 144-bit base64url strings. Names and IDs compare exactly, with no normalization. Each endpoint is scoped to one world. A key authenticates that world's single physics role. The plugin accepts only the configured classes. Only registered typed arguments and full eight-key motion objects are valid writes. Finite vector entries must have absolute magnitude below 10^15 and quaternion squared length must differ from 1 by less than 10^-5.
 
 | Kind | Fields beyond the envelope | Handling |
 |---|---|---|
@@ -54,10 +54,12 @@ Upgrade the pre-release peers together. The earlier prototype lacked begin.count
 
 Use a distinct store for each world and run exactly one service per store. Stored world IDs are checked at startup. Port reservation prevents a duplicate launch on the same address from rewriting live state. Deployments on different hosts or ports need their own storage fencing. The demo file adapter provides no distributed lock.
 
-## Experimental field bindings v1
+## Explicit field bindings v1
 
-A client declares `"field_bindings":1` in hello. A world with delegated fields requires that capability. Welcome includes a field_bindings object keyed by type and field, each with type and writer. A legacy host-only field map retains its original meaning. Explicit declarations must name every writer. Clients validate bindings against the local Actor class and the negotiated schema before applying properties.
+A client declares `"field_bindings":1` in hello. A world with delegated fields requires that capability. Welcome includes a field_bindings object keyed by type and field, each with type and writer. Host configuration requires a list of explicit triples for all types, including host-only types. Rebuild the plugin with a matching server that sends the manifest. Clients validate bindings against the local Actor class and the negotiated schema before applying properties.
 
 The snapshot and ordinary put contain all fields. A connected writer ignores inbound copies of its delegated properties during physics. Grant adds `properties` keyed by entity ID containing exactly the delegated fields, e.g. `{"tank-1":{"valve_actual_open":false}}`. Apply that baseline before enabling physics. Every sample and release includes the same complete set with current values. Empty properties can be omitted when the group has none. An invalid type, absent field, extra field or unauthorized entity rejects the entire checkpoint including motion. Checkpoints are ordered by grant sequence. Host edits advance the world revision and use normal put delivery.
 
 A confirmed session loss fences the old socket immediately. Elixir may then edit all fields, including those marked unreal_while_granted. The existing motion lease can still delay granting a replacement. With a silent partition, takeover waits for expiry. On return the authoritative snapshot and new grant replace all offline local changes. A host patch that races an active grant fails atomically with field_authority.
+
+Commands and events carry flat argument objects. The game declares allowed names on each component. Strings and entity IDs use Strings, numbers use Numbers, and booleans use Flags. The host checks the exact argument keys and types. An event is a request. Only host policy can produce a field patch from it. A successful patch updates the entity, revision, event fingerprint and result in one save, then sends put followed by committed. Replaying the same request returns only committed. Changed payloads using the same ID fail with id_conflict.

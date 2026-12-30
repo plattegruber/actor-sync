@@ -1,5 +1,4 @@
 Code.require_file("../examples/demo.exs", __DIR__)
-Code.require_file("../examples/tank.exs", __DIR__)
 
 # Fault injection stays in the test adapter. Neither the demo nor production
 # clients can trigger these barriers over the network.
@@ -49,24 +48,16 @@ end
 
 [path, port | args] = System.argv()
 tank = args == ["tank"]
-types = Demo.options(path)[:types]
-types = if tank, do: Map.put(types, "fuel_tank", Demo.Tank.schema()), else: types
 
-{:ok, _} =
-  ActorSync.start_link(
-    Demo.options(path,
-      port: String.to_integer(port),
-      host: Driver,
-      types: types,
-      interest: fn e -> e["fields"]["mission"] != "hidden" end
-    )
+opts =
+  Demo.options(path,
+    port: String.to_integer(port),
+    host: Driver,
+    interest: fn e -> e["fields"]["mission"] != "hidden" end
   )
 
-entities = ActorSync.status(Demo.World).entities
-
-if tank and not Map.has_key?(entities, "tank-1") do
-  :ok = ActorSync.put(Demo.World, Demo.Tank.new(entities["ship"]["motion"]))
-end
+{:ok, _} = ActorSync.start_link(if tank, do: Demo.with_tank(opts), else: opts)
+if tank, do: :ok = Demo.ensure_tank(Demo.World)
 
 Driver.reply(%{listening: true})
 
@@ -74,6 +65,35 @@ for line <- IO.stream(:stdio, :line) do
   case String.trim(line) do
     "status" ->
       Driver.reply(Driver.status(path))
+
+    "capture" ->
+      deadline = System.system_time(:millisecond) + 10_000
+
+      :ok =
+        ActorSync.command(
+          Demo.World,
+          "probe-capture",
+          "ship",
+          "begin_capture",
+          %{"target_id" => "payload"},
+          deadline
+        )
+
+      receive do
+        {:command, "probe-capture", :received} -> :ok
+      after
+        3000 -> raise "missing command receipt"
+      end
+
+      receive do
+        {:command, "probe-capture", result} -> Driver.reply(%{capture: result})
+      after
+        3000 -> raise "missing command result"
+      end
+
+    "consume" ->
+      :ok = ActorSync.put_fields(Demo.World, "tank-1", %{"fuel_liters" => 75.0})
+      Driver.reply(%{consumed: true})
 
     "open_valve" ->
       :ok =

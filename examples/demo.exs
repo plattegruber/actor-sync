@@ -1,3 +1,5 @@
+Code.require_file("tank.exs", __DIR__)
+
 defmodule Demo do
   @behaviour ActorSync.Host
   def options(path, extra \\ []) do
@@ -14,7 +16,7 @@ defmodule Demo do
           "vessel" => %{
             version: 1,
             binding: :spawn_if_missing,
-            fields: %{"callsign" => :string, "mission" => :string},
+            fields: [{"callsign", :string, :elixir}, {"mission", :string, :elixir}],
             events: %{
               "cable_snapped" => %{"cable_id" => :entity_id},
               "cargo_arrived" => %{"shipment_id" => :entity_id}
@@ -25,6 +27,18 @@ defmodule Demo do
       ],
       extra
     )
+  end
+
+  def with_tank(opts) do
+    Keyword.update!(opts, :types, &Map.put(&1, "fuel_tank", Demo.Tank.schema()))
+  end
+
+  def ensure_tank(server) do
+    entities = ActorSync.status(server).entities
+
+    if Map.has_key?(entities, "tank-1"),
+      do: :ok,
+      else: ActorSync.put(server, Demo.Tank.new(entities["ship"]["motion"]))
   end
 
   def load(path) do
@@ -81,6 +95,16 @@ defmodule Demo do
     end
   end
 
-  def report(d, m, :live), do: {%{d | damage: [m["args"]["cable_id"] | d.damage]}, "recorded"}
+  def report(
+        d,
+        %{"name" => "request_refill", "entity_id" => id, "args" => %{"liters" => liters}},
+        :live
+      ) do
+    Demo.Tank.refill(d, id, liters)
+  end
+
+  def report(d, %{"name" => "cable_snapped"} = m, :live),
+    do: {%{d | damage: [m["args"]["cable_id"] | d.damage]}, "recorded"}
+
   def report(d, m, :reconcile), do: {%{d | pending: [m | d.pending]}, "pending_review"}
 end

@@ -31,21 +31,19 @@ namespace ActorSyncFields
         return Type != TEXT("integer") || (V >= 0 && V == FMath::FloorToDouble(V));
     }
 
-    bool Install(UActorSyncComponent& C, const Json& Contracts, const Json& Values,
-                 bool Grant, FString& Error)
+    bool Resolve(const UActorSyncComponent& C, UClass* OwnerClass, const Json& Contracts,
+                 const Json& Values, bool Grant, TArray<FProperty*>& Resolved, FString& Error)
     {
+        Resolved.Reset();
         const auto Schema = Child(Contracts,C.TypeKey);
-        // Preserve existing vessel components while applications migrate.
-        if (C.Bindings.IsEmpty() && C.TypeKey == TEXT("vessel") && !Schema) return true;
         auto Fail = [&](const FString& Field,const FString& Reason)
         {
             Error = C.TypeKey + TEXT(".") + Field + TEXT(" (") + C.PersistentId + TEXT("): ") + Reason;
             return false;
         };
-        if (!Schema || !IsValid(C.GetOwner())) return Fail(TEXT("*"),TEXT("missing schema or owner"));
+        if (!Schema || !OwnerClass) return Fail(TEXT("*"),TEXT("missing schema or owner"));
         TSet<FString> Keys;
         TSet<FName> Targets;
-        TArray<FProperty*> Resolved;
         // Validate the entire declaration before changing the first property.
         for (const auto& B : C.Bindings)
         {
@@ -54,11 +52,14 @@ namespace ActorSyncFields
             const auto Rule = Child(Schema,B.Field);
             if (!Rule) return Fail(B.Field,TEXT("unknown field"));
             const bool Delegated = B.Writer == EActorSyncWriter::UnrealWhileGranted;
-            const FString Expected = Delegated ? TEXT("unreal_while_granted") : TEXT("elixir");
-            if (B.Writer == EActorSyncWriter::Unset || Rule->GetStringField(TEXT("writer")) != Expected)
-                return Fail(B.Field,TEXT("missing or incompatible authority"));
+            const FString Actual = Delegated ? TEXT("unreal_while_granted") :
+                (B.Writer == EActorSyncWriter::Elixir ? TEXT("elixir") : TEXT("unset"));
+            const FString Expected = Rule->GetStringField(TEXT("writer"));
+            if (Actual == TEXT("unset") || Actual != Expected)
+                return Fail(B.Field, B.Property.ToString() + TEXT(" expected writer ") +
+                    Expected + TEXT(", actual writer ") + Actual);
             // Only local declarations select a property. Never intern a wire name.
-            FProperty* P = FindFProperty<FProperty>(C.GetOwner()->GetClass(),B.Property);
+            FProperty* P = FindFProperty<FProperty>(OwnerClass,B.Property);
             const FString Type = Rule->GetStringField(TEXT("type"));
             if (!Compatible(P,Type)) return Fail(B.Field,TEXT("missing or incompatible property ")+B.Property.ToString());
             if ((!Grant || Delegated) && !ValidValue(Values,B.Field,Type))
@@ -71,11 +72,17 @@ namespace ActorSyncFields
         {
             const FString Key(*Pair.Key);
             if (Keys.Contains(Key)) continue;
-            if (C.TypeKey == TEXT("vessel") && C.Bindings.IsEmpty() &&
-                (Key==TEXT("callsign") || Key==TEXT("mission")) &&
-                Pair.Value->AsObject()->GetStringField(TEXT("writer"))==TEXT("elixir")) continue;
             return Fail(Key,TEXT("missing property binding"));
         }
+        return true;
+    }
+
+    bool Install(UActorSyncComponent& C, const Json& Contracts, const Json& Values,
+                 bool Grant, FString& Error)
+    {
+        TArray<FProperty*> Resolved;
+        UClass* OwnerClass = IsValid(C.GetOwner()) ? C.GetOwner()->GetClass() : nullptr;
+        if (!Resolve(C,OwnerClass,Contracts,Values,Grant,Resolved,Error)) return false;
         for (int32 I=0; I<C.Bindings.Num(); ++I)
         {
             const auto& B = C.Bindings[I];

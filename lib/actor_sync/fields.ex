@@ -8,14 +8,12 @@ defmodule ActorSync.Fields do
 
   def prepare(types) do
     Map.new(types, fn {name, schema} ->
-      # Compatibility with host-only v1 schemas. A delegated type must use
-      # explicit triples for every field, including its host-only fields.
-      rows =
-        if is_map(schema.fields) do
-          for {key, type} <- schema.fields, do: {key, type, :elixir}
-        else
-          schema.fields
-        end
+      rows = Map.get(schema, :fields)
+
+      unless is_list(rows) do
+        raise ArgumentError,
+              "#{name}: expected a list of {field, type, writer}, got #{inspect(rows)}"
+      end
 
       contract =
         Enum.reduce(rows, %{}, fn

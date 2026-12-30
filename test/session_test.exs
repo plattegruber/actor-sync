@@ -719,7 +719,7 @@ defmodule SessionTest do
               })
   defp add_tank(opts) do
     stop_supervised!(ActorSync)
-    opts = Keyword.update!(opts, :types, &Map.put(&1, "fuel_tank", Demo.Tank.schema()))
+    opts = Demo.with_tank(opts)
     start_supervised!({ActorSync, opts})
     :ok = ActorSync.put(Demo.World, Demo.Tank.new(@fixture["motion"]))
     opts
@@ -830,8 +830,61 @@ defmodule SessionTest do
   end
 
   @tag :bindings
+  test "refill is a host decision with a durable result and one published edit", %{
+    opts: opts,
+    path: path
+  } do
+    opts = add_tank(opts)
+    {c, _} = ready(@tank_hello)
+    g = acquire_tank(c)
+
+    event = %{
+      "id" => "fill",
+      "entity_id" => "tank-1",
+      "name" => "request_refill",
+      "at" => g["at"],
+      "token" => g["token"],
+      "args" => %{"liters" => 10}
+    }
+
+    send_msg(c, "event", %{event | "id" => "premature"})
+    assert read(c, "committed")["result"] == "denied"
+    send_msg(c, "sample", valve_sample(g, 1, false))
+    send_msg(c, "event", put_in(event, ["args", "fuel_liters"], 100))
+    assert read(c, "error")["reason"] == "invalid_event"
+    send_msg(c, "event", event)
+    put = read(c, "put")
+    assert put["entity"]["fields"]["fuel_liters"] == 90
+    assert read(c, "committed")["result"] == "refilled"
+    assert {_, "refilled"} = Demo.load(path).reports["fill"]
+    send_msg(c, "event", event)
+    assert read(c, "committed")["result"] == "refilled"
+    send_msg(c, "event", put_in(event, ["args", "liters"], 5))
+    assert read(c, "error")["reason"] == "id_conflict"
+
+    for amount <- [-10, 0, 11] do
+      send_msg(c, "event", %{event | "id" => "fill-#{amount}", "args" => %{"liters" => amount}})
+      assert read(c, "committed")["result"] == "denied"
+    end
+
+    send_msg(c, "sample", valve_sample(g, 2, true))
+    send_msg(c, "event", %{event | "id" => "open"})
+    assert read(c, "committed")["result"] == "denied"
+    stop_supervised!(ActorSync)
+    start_supervised!({ActorSync, opts})
+    {b, _} = ready(@tank_hello)
+    send_msg(b, "event", event)
+    assert read(b, "committed")["result"] == "refilled"
+    send_msg(b, "event", %{event | "id" => "late"})
+    assert read(b, "committed")["result"] == "pending_review"
+    assert ActorSync.status(Demo.World).rev == put["rev"]
+    assert ActorSync.status(Demo.World).entities["tank-1"]["fields"]["fuel_liters"] == 90
+  end
+
+  @tag :bindings
   test "explicit schema validation names bad declarations" do
     for bad <- [
+          %{"valve" => :boolean},
           [{"valve", :boolean}],
           [{"valve", :boolean, nil}],
           [{"valve", :boolean, :elixir}, {"valve", :boolean, :unreal_while_granted}]

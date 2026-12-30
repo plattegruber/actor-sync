@@ -4,8 +4,8 @@ Run `mix test --warnings-as-errors`, `bash test/space.sh` and the two-shell smok
 
 ## Evidence from Linux loopback
 
-- The 37 ExUnit cases include checks for long heartbeat intervals, accelerated clocks and checkpoint-gated delivery. One case checks 800 generated packets over 20 sessions against a position oracle. Another suspends the connection process and verifies eviction and recovery to revision 270. Test ordering varies with the seed. The generated trace uses its own fixed random seed.
-- `python3 test/tank.py` exercised accepted valve changes and immediate host takeover on a confirmed disconnect. The replacement TCP peer received 45 L and a closed valve. A previous token was rejected. Killing the Elixir VM just before committing the disconnected edit restored all three prior values (60 L, requested open, actually open). Killing it just after commit restored all three edited values (45 L, requested closed, actually closed). In both cases the new grant matched the restored snapshot and rejected the old token. The expanded Unreal tank probe still needs an engine run.
+- The 38 ExUnit cases include checks for long heartbeat intervals, accelerated clocks and checkpoint-gated delivery, explicit field authority and idempotent refill requests. One case checks 800 generated packets over 20 sessions against a position oracle. Another suspends the connection process and verifies eviction and recovery to revision 270. Test ordering varies with the seed. The generated trace uses its own fixed random seed.
+- `python3 test/tank.py` exercised accepted valve changes and immediate host takeover on a confirmed disconnect. The replacement TCP peer received 45 L and a closed valve. A previous token was rejected. Killing the Elixir VM just before committing the disconnected edit restored all three prior values (60 L, requested open, actually open). Killing it just after commit restored all three edited values (45 L, requested closed, actually closed). In both cases the new grant matched the restored snapshot and rejected the old token. See the Windows report below for the earlier Unreal tank probe.
 - `python3 test/faults.py` passed on disposable local processes. Killing the Python writer led to one moving ship and stale-token rejection. Killing the BEAM VM immediately before saving an event left a pending report on replay. Killing it immediately after replacement but before acknowledgement yielded one delivery even after retransmission under a second event ID. These are process failures with the filesystem intact. No power loss was simulated.
 - `bash test/space.sh` passed with g++ against the exact plugin headers for coordinates, lease cutoff and revision tracking. It checks missing items, duplicates, a dropped revision, resync, 1,000 staged rows and the exact JSON integer boundary.
 - `python3 test/test_engine_driver.py` covers project generation, missing engines, report parsing and rejection of a 12.89 m/s flight reporting 10 m/s. Unreal code did not run during these checks.
@@ -13,6 +13,8 @@ Run `mix test --warnings-as-errors`, `bash test/space.sh` and the two-shell smok
 ## Windows test report
 
 [Issue #5](https://github.com/plattegruber/actor-sync/issues/5) records the Win64 UE 5.9.0 compiler findings. [Issue #6](https://github.com/plattegruber/actor-sync/issues/6) reports that both patches together passed Unreal Automation and all three standalone sessions, including recovery and group visibility retry. Measured flight speed was 10.017 m/s at the test cap. The uncapped NullRHI run on that machine measured 12.886 m/s. Rendered and packaged games need their own timing checks.
+
+[The UE 5.9 report on 59df9eb](https://github.com/plattegruber/actor-sync/issues/7#issuecomment-8208300507) confirmed 80 L closed → 60 L open → 45 L closed, one tank, the untouched local field, 10.033 m/s and tow re-entry. Testers also kept a game alive across a host crash and verified that a mismatched type or writer blocked only the tank. This preceded the vessel migration, refill and new command API. Blueprint-only and packaged games remain unverified.
 
 ## Engine checks still to run
 
@@ -42,7 +44,7 @@ The following matrix separates observed service behavior from checks requiring r
 | T09 | Invalid key, world, version, quaternion and unauthorized write are rejected. | Check game logs and UI for redacted diagnostics and unchanged state. |
 | T10 | Competing socket refused, blocked lease expires and previously accepted motion survives. | Connect a second game and block the first past expiry. Restore both. Check a single owner and bounded queues in the overlay. |
 
-The editor automation test covers fixture decoding, units, rotation and the lease cutoff. The local runner automates the single-vessel crash path. Remaining two-runtime checks are manual. No Unreal run or game-thread timing was possible on the onboarding machine.
+The editor automation test covers fixture decoding, units, rotation, the lease cutoff and valid and invalid binding declarations. The local runner checks vessel commands and recovery alongside tank refill and reconnection. The Win64 report above predates these additions. Remaining two-runtime checks are manual. No Unreal run or game-thread timing was possible on the onboarding machine.
 
 ## Release decision
 

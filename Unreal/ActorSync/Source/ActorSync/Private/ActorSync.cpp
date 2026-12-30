@@ -2,17 +2,12 @@
 #include "ActorSyncFields.h"
 #include "Link.h"
 #include "ActorSyncSpace.h"
-#include "Camera/CameraComponent.h"
-#include "GameFramework/PlayerController.h"
-#include "Components/StaticMeshComponent.h"
-#include "Engine/StaticMesh.h"
+#include "Components/PrimitiveComponent.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
 #include "Misc/SecureHash.h"
 #include "HAL/FileManager.h"
-#include "Kismet/GameplayStatics.h"
 #include "Misc/FileHelper.h"
-#include "UObject/ConstructorHelpers.h"
 
 IMPLEMENT_MODULE(FDefaultModuleImpl, ActorSync)
 
@@ -89,24 +84,6 @@ namespace
     }
 }
 
-AActorSyncVessel::AActorSyncVessel()
-{
-    auto* Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Hull"));
-    SetRootComponent(Mesh);
-    static ConstructorHelpers::FObjectFinder<UStaticMesh> Cube(TEXT("/Engine/BasicShapes/Cube.Cube"));
-    Mesh->SetStaticMesh(Cube.Object);
-    Mesh->SetMobility(EComponentMobility::Movable);
-    Mesh->SetCollisionProfileName(TEXT("PhysicsActor"));
-    Mesh->SetEnableGravity(false);
-    Mesh->SetLinearDamping(0);
-    Mesh->SetAngularDamping(0);
-    CreateDefaultSubobject<UActorSyncComponent>(TEXT("Sync"));
-    auto* Camera=CreateDefaultSubobject<UCameraComponent>(TEXT("DemoCamera"));
-    Camera->SetupAttachment(Mesh);
-    Camera->SetRelativeLocation(FVector(-400.,250.,200.));
-    Camera->SetRelativeRotation(FVector(400.,-250.,-200.).Rotation());
-}
-
 void UActorSyncComponent::OnRegister()
 {
     Super::OnRegister();
@@ -127,14 +104,9 @@ void UActorSyncComponent::OnUnregister()
     if (auto* S=Service(this)) S->Unregister(this);
     Super::OnUnregister();
 }
-FString UActorSyncComponent::CableSnapped(const FString& CableId)
+FString UActorSyncComponent::ReportEvent(const FString& EventName, const FActorSyncArguments& Arguments)
 {
-    if (auto* S=Service(this)) return S->Report(this,TEXT("cable_snapped"),TEXT("cable_id"),CableId);
-    return {};
-}
-FString UActorSyncComponent::CargoArrived(const FString& ShipmentId)
-{
-    if (auto* S=Service(this)) return S->Report(this,TEXT("cargo_arrived"),TEXT("shipment_id"),ShipmentId);
+    if (auto* S=Service(this)) return S->Report(this,EventName,Arguments);
     return {};
 }
 void UActorSyncComponent::Complete(const FString& Id,const FString& Result)
@@ -308,7 +280,6 @@ void UActorSyncWorld::Reconcile()
         {
             UClass* Class=nullptr;
             if (auto* Ref=Settings->Classes.Find(Type)) Class=Ref->LoadSynchronous();
-            else if (Settings->LocalDemo && Type==TEXT("vessel")) Class=AActorSyncVessel::StaticClass();
             if (Class)
             {
                 auto* Actor=GetWorld()->SpawnActor<AActor>(Class,FTransform::Identity);
@@ -344,13 +315,8 @@ void UActorSyncWorld::Reconcile()
         }
         Bindings.Add(Id,C);
         C->GetOwner()->SetActorHiddenInGame(false);
-        if (!C->Bound && Settings->LocalDemo && Id==TEXT("ship") && C->GetOwner()->IsA<AActorSyncVessel>())
-            if (auto* Player=GetWorld()->GetFirstPlayerController()) Player->SetViewTarget(C->GetOwner());
         C->Bound=true;
         C->Revision=static_cast<int64>(E->GetNumberField(TEXT("rev")));
-        const auto Fields=E->GetObjectField(TEXT("fields"));
-        Fields->TryGetStringField(TEXT("callsign"),C->Callsign);
-        Fields->TryGetStringField(TEXT("mission"),C->Mission);
         C->OnState.Broadcast(TEXT("bound"));
     }
     BindingCount=Bindings.Num();
@@ -447,9 +413,9 @@ void UActorSyncWorld::Release(const FString& Group)
     Checkpoint(Group,true);
 }
 
-FString UActorSyncWorld::Report(UActorSyncComponent* C,const FString& Event,const FString& Field,const FString& Value)
+FString UActorSyncWorld::Report(UActorSyncComponent* C,const FString& Event,const FActorSyncArguments& Arguments)
 {
-    if (!C->Bound || Value.IsEmpty() || FTCHARToUTF8(*Value).Length()>128 || Outbox.Num()>=128)
+    if (!IsValid(C) || !C->Bound || !C->Events.Contains(Event) || Outbox.Num()>=128)
     {
         Reject(TEXT("report not recorded"));
         return {};
@@ -461,10 +427,26 @@ FString UActorSyncWorld::Report(UActorSyncComponent* C,const FString& Event,cons
     M->SetNumberField(TEXT("at"),ServerTime());
     if (auto* L=Leases.Find(GroupFor(C->PersistentId))) M->SetStringField(TEXT("token"),L->Token);
     auto Args=MakeShared<FJsonObject>();
-    Args->SetStringField(Field,Value);
+    for (const auto& Pair : Arguments.Strings) Args->SetStringField(Pair.Key,Pair.Value);
+    for (const auto& Pair : Arguments.Numbers)
+    {
+        if (Args->HasField(Pair.Key) || !FMath::IsFinite(Pair.Value) || FMath::Abs(Pair.Value)>9007199254740991.)
+        {
+            Reject(TEXT("invalid event argument ")+Pair.Key);
+            return {};
+        }
+        Args->SetNumberField(Pair.Key,Pair.Value);
+    }
+    for (const auto& Pair : Arguments.Flags)
+    {
+        if (Args->HasField(Pair.Key)) { Reject(TEXT("duplicate event argument ")+Pair.Key); return {}; }
+        Args->SetBoolField(Pair.Key,Pair.Value);
+    }
     M->SetObjectField(TEXT("args"),Args);
     const FString Path=Folder/(Id+TEXT(".json"));
-    if (!FFileHelper::SaveStringToFile(ActorWire::Encode(M),*(Path+TEXT(".tmp")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)
+    const FString Encoded=ActorWire::Encode(M);
+    if (FTCHARToUTF8(*Encoded).Length()>64000) { Reject(TEXT("event too large")); return {}; }
+    if (!FFileHelper::SaveStringToFile(Encoded,*(Path+TEXT(".tmp")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)
         || !IFileManager::Get().Move(*Path,*(Path+TEXT(".tmp"))))
     {
         Reject(TEXT("outbox write failed"));
@@ -673,18 +655,28 @@ void UActorSyncWorld::Handle(const Json& M)
         const FString Target=M->GetStringField(TEXT("entity_id"));
         auto* C=Bindings.FindRef(Target).Get();
         const auto Args=M->GetObjectField(TEXT("args"));
+        const FString Name=M->GetStringField(TEXT("name"));
         double Expected=0;
-        if (!Cursor.Ready() || Staging || !C || !Args || !C->OnCommand.IsBound() || M->GetStringField(TEXT("name"))!=TEXT("begin_capture")
+        if (!Cursor.Ready() || Staging || !C || !Args || !C->OnCommand.IsBound() || !C->Commands.Contains(Name)
             || (M->TryGetNumberField(TEXT("expected"),Expected) && C->Revision!=Expected))
         {
             Complete(Id,TEXT("rejected"));
             return;
         }
         if (ServerTime()>=M->GetNumberField(TEXT("deadline"))) { Complete(Id,TEXT("expired")); return; }
+        FActorSyncArguments Arguments;
+        for (const auto& Pair : Args->Values)
+        {
+            const FString Key(*Pair.Key);
+            if (Pair.Value->Type==EJson::String) Arguments.Strings.Add(Key,Pair.Value->AsString());
+            else if (Pair.Value->Type==EJson::Boolean) Arguments.Flags.Add(Key,Pair.Value->AsBool());
+            else if (Pair.Value->Type==EJson::Number) Arguments.Numbers.Add(Key,Pair.Value->AsNumber());
+            else { Complete(Id,TEXT("rejected")); return; }
+        }
         auto Ack=ActorWire::Message(TEXT("receipt"));
         Ack->SetStringField(TEXT("ref"),Id);
         Send(Ack);
-        C->OnCommand.Broadcast(Id,TEXT("begin_capture"),Args->GetStringField(TEXT("target_id")));
+        C->OnCommand.Broadcast(Id,Name,Arguments);
     }
     else if (Kind==TEXT("committed"))
     {
@@ -713,7 +705,6 @@ void UActorSyncWorld::Tick(float DeltaTime)
         Async(EAsyncExecution::Thread,[Worker=Link,Port=Settings->Port](){ Worker->Run(Port); });
         auto Hello=ActorWire::Message(TEXT("hello"));
         auto Versions=MakeShared<FJsonObject>();
-        Versions->SetNumberField(TEXT("vessel"),1);
         for (const auto& T:Settings->Versions) Versions->SetNumberField(T.Key,T.Value);
         Hello->SetNumberField(TEXT("field_bindings"),1);
         Hello->SetBoolField(TEXT("poses"),true);

@@ -108,11 +108,16 @@ def run(root):
         with game(command, folder, 1) as observe:
             first = host.until(lambda s: s["sequence"] >= 3, 240)
             observe("outbound", "80.00 0")
+            host.until(lambda s: s["tank_seq"] >= 1)
+            assert host.ask("capture") == {"capture": "target_set"}
+            assert host.ask("consume") == {"consumed": True}
+            host.until(lambda s: s["tank"]["fuel_liters"] == 85)
+            observe("outbound", "85.00 0")
             assert host.ask("open_valve") == {"requested": True}
             host.until(lambda s: s["tank"]["valve_actual_open"] and s["tank_seq"] > 0)
             observe("outbound", "60.00 1")
             delivered = host.until(lambda s: s["deliveries"] == ["shipment-1"], 45)
-            assert delivered["reports"] == 1
+            assert delivered["reports"] == 2
             target = first["ship"]["motion"]["at"] + 3000
             cruise = host.until(lambda s: s["ship"]["motion"]["at"] >= target)
             print(f"Unreal flight speed: {verify_speed(first, cruise):.3f} m/s")
@@ -135,7 +140,7 @@ def run(root):
             assert tank_state["tank"] == {"fuel_liters": 45, "valve_requested_open": False,
                                            "valve_actual_open": False}
             assert second["count"] == 2 and second["deliveries"] == ["shipment-1"]
-            assert second["reports"] == 1 and second["rejections"] == 0
+            assert second["reports"] == 2 and second["rejections"] == 0
         host.until(lambda s: not s["connected"] and s["owner"] == "host")
         assert host.ask("hide_tow") == {"hidden": True}
         with game(command, folder, 3) as observe:

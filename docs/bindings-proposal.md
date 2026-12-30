@@ -1,10 +1,17 @@
-# Proposed field bindings for Actor Sync
+# Explicit field bindings and ownership
 
-Review draft for [#7](https://github.com/plattegruber/actor-sync/issues/7). The field API is experimental. The server and TCP test exercise the handoff below. The new Unreal code still needs engine validation. The refill event and removal of the legacy vessel API remain proposals.
+The migration for [#7](https://github.com/plattegruber/actor-sync/issues/7) changes both public APIs. The server and independent TCP peer exercise the flow below. The updated Unreal game and automation checks still need an engine run.
+
+## Upgrade from the vessel-specific API
+
+1. Stop gameplay, release active grants, back up the host store and retain the pending event outbox. Update both peers. The example vessel record keeps the same persistent ID, wire fields and schema version.
+2. Replace any Elixir field map with a list of triples. The vessel uses `[{"callsign", :string, :elixir}, {"mission", :string, :elixir}]`. Use `[]` for a type without fields. A map, missing writer or duplicate field fails at startup.
+3. Register each class in **Classes** and each version in **Versions**. Specify **Type Key** explicitly on every component. Local Demo no longer registers a class. The [vessel header](../test/Probe/Source/Probe/ProbeVessel.h) and [implementation](../test/Probe/Source/Probe/ProbeVessel.cpp) now live in the game. Reparent any Blueprint that used the old plugin class to your game class and reconnect Callsign, Mission, Cargo Arrived and Cable Snapped on the Actor.
+4. Declare permitted command and event names on the component. Replace the old On Command target string with the `target_id` entry in Arguments → Strings. The vessel's `begin_capture` handler sets a local target and completes the request. The library never invokes a function by its wire name.
 
 Read the working examples together.
 
-- [Elixir tank schema and creation](../examples/tank.exs) and [host registration and edits](../test/driver.exs)
+- [Elixir tank schema and creation](../examples/tank.exs) and [host registration and policy](../examples/demo.exs), [startup](../examples/run.exs) and [test edits](../test/driver.exs)
 - [Unreal Actor properties](../test/Probe/Source/Probe/FuelTank.h), [explicit bindings](../test/Probe/Source/Probe/FuelTank.cpp) and [example registration and actuator](../test/Probe/Source/Probe/Probe.cpp)
 - [Independent TCP test](../test/tank.py) and [local engine runner](../LOCAL-UNREAL.md)
 
@@ -45,9 +52,15 @@ The application allocates `tank-1` once and persists it. It belongs to a separat
 
 The last property deliberately has the same name as a schema field. It stays at -1.0 unless local gameplay changes it. No name matching, property scanning for exports or generated classes.
 
+## Mounted tanks
+
+For a valve that should move with its ship, declare the valve and gauge fields on the **ship schema** and bind them to properties on the **ship Actor**. Use the ship’s existing sync component, persistent ID and grant. A child mesh or gameplay component can use those properties without enabling its own physics. Each mounted tank needs distinct wire keys and owner properties. This also gives Elixir the same disconnect behavior as the standalone example.
+
+An independently identified tank such as `tank-1` currently requires its own movable physics root to report delegated fields. Sharing a group synchronizes the handoff but still enables simulation on each root. A separate attached Actor with its own ID and a field-only grant is unsupported. Turning off Request Physics leaves delegated fields with Elixir and blocks acquisition for the whole group.
+
 ## Elixir application
 
-The following extended proposal adds a refill request to the working tank example. A list preserves duplicate declarations for validation. Each entry names the field, value type and authority.
+Run `iex -S mix run examples/run.exs tank`. The two-entity example persists to `demo.state.tank`. The default single-vessel mode uses its own file. These are the complete tank declarations and policy from [examples/tank.exs](../examples/tank.exs).
 
 ```elixir
 defmodule Demo.Tank do
@@ -65,12 +78,12 @@ defmodule Demo.Tank do
     }
   end
 
-  # Call only on first creation. Subsequent loads read the stored row.
   def new(motion) do
     %{
-      "entity_id" => "tank-1", "type" => "fuel_tank", "schema" => 1,
-      "binding" => "spawn_if_missing", "group" => "valve-1", "rev" => 0,
-      "motion" => motion,
+      "entity_id" => "tank-1",
+      "type" => "fuel_tank",
+      "group" => "valve-1",
+      "motion" => %{motion | "p" => [0, 20, 0], "v" => [0, 0, 0]},
       "fields" => %{
         "fuel_liters" => 80.0,
         "valve_requested_open" => false,
@@ -79,37 +92,38 @@ defmodule Demo.Tank do
     }
   end
 
-  def request_open(server, id) do
-    ActorSync.put_fields(server, id, %{"valve_requested_open" => true})
-  end
-
-  # Pure policy evaluated in the host transaction for request_refill.
-  def refill(tank, liters) do
+  # Accept only with a fresh physical observation under this grant.
+  def refill(d, id, liters) do
+    tank = d.entities[id]
     fields = tank["fields"]
     total = fields["fuel_liters"] + liters
-    if liters > 0 and total <= 100.0 and not fields["valve_actual_open"] do
-      {:accept, %{"fuel_liters" => total}, "refilled"}
+
+    if d.grants[tank["group"]].seq > 0 and liters > 0 and total <= 100.0 and
+         not fields["valve_actual_open"] and not fields["valve_requested_open"] do
+      {:patch, %{"fuel_liters" => total}, "refilled"}
     else
-      {:reject, "denied"}
+      {d, "denied"}
     end
   end
+
+  def close_valve(server),
+    do: ActorSync.put_fields(server, "tank-1", %{"valve_actual_open" => false})
 end
 ```
 
-Register with `Map.put(types, "fuel_tank", Demo.Tank.schema())`. Supply a stationary rigid-body motion record and a non-overlapping starting position. Use the existing group grant for this physical example. Initial creation seeds all fields. While the connected runtime holds authority, even a full host put cannot change a delegated value. Use sparse puts for host changes so a fuel edit cannot overwrite a newer valve checkpoint.
-
-In the proposed event extension the host routes only the declared `request_refill` event for a fuel tank to `Demo.Tank.refill/2`. Commit the validated host patch, revision, event key and result together before acknowledging. Requests grant no write permission and a repeated event ID cannot add fuel twice. A command remains an explicit request with receipt, deadline and outcome. No network-selected function calls.
+`Demo.with_tank/1` adds the type. `Demo.ensure_tank/1` creates the stationary tank only on its first start. `Demo.report/3` routes live requests to `Demo.Tank.refill/3`. An accepted patch goes through the host field checks and commits together with the event ID, result and revision. A retry returns the prior result without a second refill. Late reports enter manual review. The example policy uses the last accepted checkpoint and requires a closed valve with no pending open request. It cannot certify real equipment safety.
 
 ## Unreal application
 
-Declare properties on the Actor. Register bindings on the component using checked C++ property names. A missing writer is an error, including where the property and field have identical names.
+The game owns these properties. The checked C++ names resolve only the local properties explicitly listed in Bindings.
 
 ```cpp
-// FuelTank.h in the game module
+// FuelTank.h
 #pragma once
+
 #include "CoreMinimal.h"
-#include "GameFramework/Actor.h"
 #include "ActorSync.h"
+#include "GameFramework/Actor.h"
 #include "FuelTank.generated.h"
 
 UCLASS()
@@ -118,10 +132,12 @@ class AFuelTank : public AActor
     GENERATED_BODY()
 public:
     AFuelTank();
+    UFUNCTION(BlueprintCallable, Category="Tank") FString RequestRefill(double Liters);
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Tank") TObjectPtr<UActorSyncComponent> Sync;
     UPROPERTY(BlueprintReadOnly, Category="Tank") double FuelRemaining = 0.;
     UPROPERTY(BlueprintReadOnly, Category="Tank") bool WantsValveOpen = false;
     UPROPERTY(BlueprintReadWrite, Category="Tank") bool IsValveOpen = true;
+    // Deliberately unbound, despite having the same name as a wire field.
     UPROPERTY(BlueprintReadWrite, Category="Tank") double fuel_liters = -1.;
 };
 ```
@@ -141,11 +157,19 @@ AFuelTank::AFuelTank()
     Sync = CreateDefaultSubobject<UActorSyncComponent>(TEXT("Sync"));
     Sync->TypeKey = TEXT("fuel_tank");
     Sync->RequestPhysics = true;
+    Sync->Events = {TEXT("request_refill")};
     Sync->Bindings = {
         {TEXT("fuel_liters"), GET_MEMBER_NAME_CHECKED(AFuelTank, FuelRemaining), EActorSyncWriter::Elixir},
         {TEXT("valve_requested_open"), GET_MEMBER_NAME_CHECKED(AFuelTank, WantsValveOpen), EActorSyncWriter::Elixir},
         {TEXT("valve_actual_open"), GET_MEMBER_NAME_CHECKED(AFuelTank, IsValveOpen), EActorSyncWriter::UnrealWhileGranted}
     };
+}
+
+FString AFuelTank::RequestRefill(double Liters)
+{
+    FActorSyncArguments Args;
+    Args.Numbers.Add(TEXT("liters"), Liters);
+    return Sync->ReportEvent(TEXT("request_refill"), Args);
 }
 ```
 
@@ -155,8 +179,8 @@ Map `fuel_tank` version 1 to this class in project settings. Leave Persistent Id
 
 1. Create an Actor Blueprint with a movable physics-capable primitive root and an Actor Sync component. Select type key `fuel_tank` and enable Request Physics.
 2. Create the four properties from the table. Add exactly three Bindings rows with the listed wire field, owner property and writer. Leave the same-named local variable unbound. Register this Blueprint as the class for version 1 instead of the C++ class.
-3. Bind the gauge to FuelRemaining. On the physical valve's own change event, set IsValveOpen. A refill button would need the proposed Request Refill event. Do not assign the gauge directly.
-4. Start Play to validate at binding time. A binding error must name the type, field, property and reason. Missing authority, duplicate fields or destinations, unknown properties, incompatible types and disagreement with the host schema block that binding before any property changes. Other valid types continue syncing.
+3. Bind the gauge to FuelRemaining. On the physical valve's own change event, set IsValveOpen. Add `request_refill` to Events. Connect the refill button to Report Event with that name. Make Actor Sync Arguments with one Numbers entry `liters` set to the requested amount. Leave Strings and Flags empty. An empty returned ID indicates a local failure. The gauge follows the host update. Do not assign the gauge directly.
+4. Start Play to validate at binding time. Check the log for the type, field and failure reason. A missing or incompatible property also identifies the local target. Missing authority, duplicate fields or destinations, unknown properties, incompatible types and disagreement with the host schema block that binding before any property changes. Other valid types continue syncing.
 
 ## Authority and recovery
 
@@ -166,8 +190,6 @@ Map `fuel_tank` version 1 to this class in project settings. Leave Persistent Id
 - On disconnect, stop reporting and discard queued physical updates. The server starts from the last accepted valve state, or the handoff value if no checkpoint arrived. Once it detects disconnection, Elixir can overwrite the actual state too. Never infer that a disconnected valve is safe for a consequential action. Let the host require fresh evidence or reconcile it.
 - On restart, stage a fresh snapshot. Bind one tank by ID. Reapply the grant's effective state before enabling a new writer. Do not replay a stale local valve value. Durable events follow their separate outbox policy.
 
-## Review and acceptance
+## Verification
 
-Start at 80 L. Publish 60 L from the host and verify the gauge reads 60 while local fuel_liters stays -1. Request opening, leave the physical valve shut, then open it under a grant. Observe exactly one transition on the host and no echo. Reject a client patch containing fuel and a host patch changing actual state. Kill Unreal, let the lease expire and publish 45 L. Restart with a conflicting local default. Require one tank at 45 L, the last accepted valve state and a fresh token. Reject the delayed old update and accept the next actual valve transition from the new owner.
-
-Pending API review, move vessel bindings, demo hull, camera, command and event wrappers to the Probe project. The present build preserves these for compatibility. Retain vessel recovery tests alongside the tank. Require an explicit capability or protocol upgrade before accepting granted fields. Existing v1 peers cannot safely infer ownership. Keep migration, persistence upgrades and Blueprint compatibility under review until both peers pass these checks.
+Run `mix test --only bindings` for authority, schema and event replay checks and `python3 test/tank.py` for real TCP, command handling, refill, disconnect and process failure checks. The [Unreal runner](../LOCAL-UNREAL.md) adds reflected property checks, a vessel command, a 75 L to 85 L approved refill, a 60 L open-valve checkpoint and a forced restart with the host's 45 L closed-valve baseline.

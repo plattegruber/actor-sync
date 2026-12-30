@@ -642,8 +642,19 @@ defmodule ActorSync.World do
 
           g = s.d.grants[e["group"]]
           mode = if g && g.token == m["token"] && m["at"] >= g.issued, do: :live, else: :reconcile
-          {d, r} = s.host.report(s.d, m, mode)
-          {save(s, put_in(d, [:reports, id], {signature, r})), r}
+
+          case s.host.report(s.d, m, mode) do
+            {:patch, patch, r} ->
+              # Stage the receipt so the edit and its retry result share the
+              # same durable commit. A no-op patch still needs its receipt.
+              d = put_in(s.d, [:reports, id], {signature, r})
+              a = local(%{s | d: d}, {:put_fields, m["entity_id"], patch})
+              {if(a.d.rev == d.rev, do: save(a, d), else: a), r}
+
+            {d, r} ->
+              check(d.entities === s.d.entities and d.grants === s.d.grants, :invalid_event)
+              {save(s, put_in(d, [:reports, id], {signature, r})), r}
+          end
       end
 
     push(a, "committed", %{"ref" => id, "result" => result})

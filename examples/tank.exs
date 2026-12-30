@@ -8,7 +8,7 @@ defmodule Demo.Tank do
         {"valve_requested_open", :boolean, :elixir},
         {"valve_actual_open", :boolean, :unreal_while_granted}
       ],
-      events: %{},
+      events: %{"request_refill" => %{"liters" => :double}},
       commands: %{}
     }
   end
@@ -25,6 +25,20 @@ defmodule Demo.Tank do
         "valve_actual_open" => false
       }
     }
+  end
+
+  # Accept only with a fresh physical observation under this grant.
+  def refill(d, id, liters) do
+    tank = d.entities[id]
+    fields = tank["fields"]
+    total = fields["fuel_liters"] + liters
+
+    if d.grants[tank["group"]].seq > 0 and liters > 0 and total <= 100.0 and
+         not fields["valve_actual_open"] and not fields["valve_requested_open"] do
+      {:patch, %{"fuel_liters" => total}, "refilled"}
+    else
+      {d, "denied"}
+    end
   end
 
   def close_valve(server),
