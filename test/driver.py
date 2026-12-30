@@ -21,6 +21,9 @@ class Host:
             self.port = s.getsockname()[1]
 
     def __enter__(self):
+        return self.start()
+
+    def start(self):
         self.messages = queue.Queue()
         mix = shutil.which("mix.bat" if os.name == "nt" else "mix")
         if not mix:
@@ -76,6 +79,20 @@ class Host:
         else:
             self.process.kill()
         self.process.wait(timeout=10)
+
+    def restart_with_closed_valve(self):
+        """Keep the game running while the host store is edited offline."""
+        assert self.tank
+        self.kill()
+        # Edit through an isolated host. The game cannot race the update by
+        # connecting to the original port before the offline change commits.
+        editor = Host(self.path.parent, tank=True)
+        while editor.port == self.port:
+            editor = Host(self.path.parent, tank=True)
+        with editor:
+            assert editor.ask()["tank"]["valve_actual_open"] is True
+            assert editor.ask("fallback") == {"closed": True}
+        self.start()
 
     def stop(self):
         if self.process.poll() is None:

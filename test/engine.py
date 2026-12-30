@@ -69,7 +69,10 @@ def game(command, folder, run):
                                      "-ExecCmds=t.MaxFPS 60",
                                      "-forcelogflush", f"-abslog={log}"])
     try:
-        def observed(mission, tank, timeout=30):
+        start = 0
+
+        def observed(mission, tank, timeout=30, mark=False):
+            nonlocal start
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 if game_process.poll() is not None:
@@ -77,8 +80,13 @@ def game(command, folder, run):
                 text = log.read_text(errors="replace") if log.exists() else ""
                 assert "PROBE_DUPLICATE" not in text, log
                 assert "PROBE_LOCAL_OVERWRITE" not in text, log
-                xs = re.findall(r"PROBE_OWNER " + mission + r" ([-.0-9]+)", text)
-                if len(xs) >= 2 and float(xs[-1]) > float(xs[0]) and f"PROBE_TANK {tank}" in text:
+                # Ignore old observations after the host restart. Keep
+                # checking the entire log for invariant violations.
+                recent = text[start:]
+                xs = re.findall(r"PROBE_OWNER " + mission + r" ([-.0-9]+)", recent)
+                if len(xs) >= 2 and float(xs[-1]) > float(xs[0]) and f"PROBE_TANK {tank}" in recent:
+                    if mark:
+                        start = len(text)
                     return float(xs[0])
                 time.sleep(.25)
             raise TimeoutError(f"No moving owner with mission {mission} in {log}")
@@ -141,7 +149,22 @@ def run(root):
                                            "valve_actual_open": False}
             assert second["count"] == 2 and second["deliveries"] == ["shipment-1"]
             assert second["reports"] == 2 and second["rejections"] == 0
-        host.until(lambda s: not s["connected"] and s["owner"] == "host")
+            assert host.ask("open_valve") == {"requested": True}
+            host.until(lambda s: s["tank"]["valve_actual_open"])
+            observe("return", "60.00 1", mark=True)
+            host.restart_with_closed_valve()
+            rebound = host.until(lambda s: s["sequence"] >= 3 and s["tank_seq"] >= 3, 90)
+            assert rebound["session"] != second["session"] and rebound["count"] == 2
+            assert rebound["deliveries"] == ["shipment-1"] and rebound["reports"] == 2
+            assert rebound["tank"] == tank_state["tank"]
+            observe("return", "45.00 0", mark=True)
+            assert host.ask("open_valve") == {"requested": True}
+            reopened = host.until(lambda s: s["tank"]["valve_actual_open"])
+            assert reopened["session"] == rebound["session"]
+            observe("return", "60.00 1")
+        host.until(lambda s: not s["connected"])
+        assert host.ask("fallback") == {"closed": True}
+        host.until(lambda s: s["owner"] == "host")
         assert host.ask("hide_tow") == {"hidden": True}
         with game(command, folder, 3) as observe:
             hidden = host.until(lambda s: s["rejections"] >= 1, 240)
@@ -153,9 +176,9 @@ def run(root):
             assert sorted(coupled["members"]) == ["ship", "tow"]
             assert coupled["rejections"] == 1
         evidence = dict(first=first, cruise=cruise, last=last, recovered=recovered, second=second,
-                        hidden=hidden, coupled=coupled)
+                        rebound=rebound, reopened=reopened, hidden=hidden, coupled=coupled)
         (folder / "result.json").write_text(json.dumps(evidence, indent=2))
-    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, valve fallback, re-entry and group visibility retry")
+    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, valve fallback, live host restart, re-entry and group visibility retry")
 
 
 if __name__ == "__main__":

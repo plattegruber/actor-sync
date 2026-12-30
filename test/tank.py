@@ -76,6 +76,27 @@ def crash_during_edit(host, phase):
     print(f"PASS host killed {phase} offline edit commit, consistent snapshot and fresh grant")
 
 
+def restart_host(host):
+    with host:
+        first = TankPeer(host)
+        assert host.ask("open_valve") == {"requested": True}
+        first.read("put")
+        first.sample(first.grant, True)
+        host.until(lambda s: s["tank"]["valve_actual_open"])
+        host.restart_with_closed_valve()
+        first.close()
+        second = TankPeer(host)
+        assert second.session != first.session
+        assert second.fields == {"fuel_liters": 45, "valve_requested_open": False,
+                                 "valve_actual_open": False}
+        second.sample(first.grant, True)
+        assert second.read("error")["reason"] == "invalid_grant"
+        second.sample(second.grant, True)
+        host.until(lambda s: s["tank"]["valve_actual_open"])
+        second.close()
+    print("PASS killed host, isolated offline edit, same-port restart and new valve sample")
+
+
 def commands_and_refill(host):
     with host:
         peer = TankPeer(host)
@@ -106,6 +127,8 @@ def commands_and_refill(host):
 def run():
     with tempfile.TemporaryDirectory() as folder:
         commands_and_refill(Host(folder, tank=True))
+    with tempfile.TemporaryDirectory() as folder:
+        restart_host(Host(folder, tank=True))
     with tempfile.TemporaryDirectory() as folder, Host(folder, tank=True) as host:
         old = disconnect_open(host)
         assert host.ask("fallback") == {"closed": True}

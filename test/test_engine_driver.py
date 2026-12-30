@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import engine
 
@@ -37,6 +38,23 @@ class EngineDriverTest(unittest.TestCase):
         self.assertAlmostEqual(engine.verify_speed(start, state(4000, 130)), 10)
         with self.assertRaisesRegex(AssertionError, "Expected 10 m/s"):
             engine.verify_speed(start, state(7011, 177.456))
+
+    @patch("engine.subprocess.Popen")
+    def test_rebound_requires_new_log_evidence(self, popen):
+        popen.return_value.poll.return_value = None
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            log = root / "flight-2.log"
+            before = ("PROBE_TANK 45.00 0\nPROBE_OWNER return 100.0\n"
+                      "PROBE_TANK 60.00 1\nPROBE_OWNER return 101.0\n")
+            log.write_text(before)
+            with engine.game(["editor"], root, 2) as observe:
+                observe("return", "60.00 1", mark=True)
+                with self.assertRaises(TimeoutError):
+                    observe("return", "45.00 0", timeout=.05)
+                log.write_text(before + "PROBE_OWNER return 155.0\nPROBE_TANK 45.00 0\n"
+                               "PROBE_OWNER return 156.0\n")
+                self.assertEqual(observe("return", "45.00 0"), 155)
 
     def test_missing_engine_stops_before_build(self):
         with tempfile.TemporaryDirectory() as folder:
