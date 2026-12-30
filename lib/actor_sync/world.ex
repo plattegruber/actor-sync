@@ -1,7 +1,7 @@
 defmodule ActorSync.World do
   use GenServer
   import ActorSync.Motion
-  alias ActorSync.{Fields, Listener}
+  alias ActorSync.{Compatibility, Fields, Listener}
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: opts[:name])
   defp uid, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
   # Keep a fixed origin across restarts. Re-anchoring at every save would
@@ -99,7 +99,9 @@ defmodule ActorSync.World do
   # Shared startup and offline validation. Never bind, save, recover or schedule here.
   @doc false
   def prepare(o, data) do
-    o = Map.update!(o, :types, &Fields.prepare/1)
+    types = Fields.prepare(o.types)
+    compatible = Fields.prepare(Map.get(o, :compatible_types, %{}))
+    o = Map.merge(o, %{types: types, view: types, compatible_types: compatible})
 
     d =
       Map.merge(
@@ -237,7 +239,7 @@ defmodule ActorSync.World do
 
   defp end_session(s) do
     for {id, {pid, _}} <- s.waiters, do: send(pid, {:command, id, :unknown})
-    %{s | peer: nil, ready: false, waiters: %{}, session: ""}
+    %{s | peer: nil, ready: false, waiters: %{}, session: "", view: s.types}
   end
 
   defp expire(s) do
@@ -323,10 +325,12 @@ defmodule ActorSync.World do
     end
   end
 
+  defp wire_entity(s, e, t), do: Compatibility.project(s.view, current(s, e, t))
+
   defp snapshot(s) do
     t = now(s)
     tag = uid()
-    rows = for {_, e} <- s.d.entities, visible(s, e), do: current(s, e, t)
+    rows = for {_, e} <- s.d.entities, visible(s, e), do: wire_entity(s, e, t)
     push(s, "begin", %{"rev" => s.d.rev, "count" => length(rows)})
 
     send(
@@ -341,7 +345,7 @@ defmodule ActorSync.World do
     %{s | ready: [tag | pending]}
   end
 
-  defp versions(s), do: Map.new(s.types, fn {k, v} -> {k, v.version} end)
+  defp versions(s), do: Map.new(s.view, fn {k, v} -> {k, v.version} end)
 
   defp welcome(s, ref, at) do
     envelope(s, "welcome", %{
@@ -351,7 +355,7 @@ defmodule ActorSync.World do
       "interval" => s.interval,
       "at" => at,
       "schemas" => versions(s),
-      "field_bindings" => Fields.manifest(s.types),
+      "field_bindings" => Fields.manifest(s.view),
       "max_line" => Listener.max_line(),
       "max_groups" => s.max_groups,
       "poses" => s.poses
@@ -426,11 +430,8 @@ defmodule ActorSync.World do
             :authentication
           )
 
-          check(
-            is_map(m["schemas"]) and
-              Enum.all?(versions(s), fn {k, v} -> m["schemas"][k] === v end),
-            :schema
-          )
+          check(is_map(m["schemas"]), :schema)
+          view = Compatibility.negotiate(s.types, s.compatible_types, m["schemas"])
 
           check(
             m["field_bindings"] === 1 or
@@ -449,6 +450,7 @@ defmodule ActorSync.World do
           a = %{
             s
             | peer: pid,
+              view: view,
               session: uid(),
               until: mono(s) + s.lease,
               connections: s.connections + 1,
@@ -469,7 +471,16 @@ defmodule ActorSync.World do
       {:reject, reason} ->
         ref = if id?(m["id"]), do: m["id"], else: ""
 
-        error = %{"ref" => ref, "reason" => to_string(reason)}
+        {reason, details} =
+          case reason do
+            {:schema, name, host, client} ->
+              {:schema, %{"type" => name, "host_version" => host, "client_version" => client}}
+
+            _ ->
+              {reason, %{}}
+          end
+
+        error = Map.merge(details, %{"ref" => ref, "reason" => to_string(reason)})
 
         error =
           if reason == :capacity do
@@ -589,7 +600,7 @@ defmodule ActorSync.World do
     a = save(s, %{s.d | rev: r, entities: Map.put(s.d.entities, id, e)})
 
     cond do
-      visible(a, e) -> push(a, "put", %{"rev" => r, "entity" => current(a, e, now(a))})
+      visible(a, e) -> push(a, "put", %{"rev" => r, "entity" => wire_entity(a, e, now(a))})
       visible(s, old) -> push(a, "leave", %{"rev" => r, "entity_id" => id})
       true -> push(a, "cursor", %{"rev" => r})
     end

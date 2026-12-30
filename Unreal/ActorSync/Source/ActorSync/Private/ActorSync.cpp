@@ -557,7 +557,16 @@ void UActorSyncWorld::Handle(const Json& M)
     if (Kind==TEXT("error"))
     {
         FString Reason=M->GetStringField(TEXT("reason"));
-        Reject(Reason);
+        FString SchemaType;
+        int32 HostVersion, ClientVersion;
+        if (Reason==TEXT("schema") && M->TryGetStringField(TEXT("type"),SchemaType) &&
+            M->TryGetNumberField(TEXT("host_version"),HostVersion))
+        {
+            const FString Offered=M->TryGetNumberField(TEXT("client_version"),ClientVersion)
+                ? FString::FromInt(ClientVersion) : TEXT("missing");
+            Reject(FString::Printf(TEXT("schema %s host %d client %s"),*SchemaType,HostVersion,*Offered));
+        }
+        else Reject(Reason);
         if (Reason==TEXT("stale_baseline") || Reason==TEXT("unavailable") || Reason==TEXT("oversize") || Reason==TEXT("capacity"))
         {
             const auto* Key=Requested.FindKey(M->GetStringField(TEXT("ref")));

@@ -915,6 +915,82 @@ defmodule SessionTest do
     assert Demo.load(path).entities["tank-1"]["fields"]["temperature"] == 293.15
   end
 
+  @tag :upgrade
+  test "old client only sees its negotiated fields and cannot overwrite migrated values",
+       %{opts: opts, path: path} do
+    v1 = add_tank(opts)
+    stop_supervised!(ActorSync)
+    v2 = Keyword.put(tank_v2(v1), :compatible_types, Map.take(v1[:types], ["fuel_tank"]))
+    steps = %{{"fuel_tank", 1} => {:defaults, %{"temperature" => 20}}}
+    assert {:ok, %{changed: 1}} = ActorSync.migrate(v2, steps, :commit)
+    start_supervised!({ActorSync, v2})
+    raw = connect()
+    send_msg(raw, "hello", @tank_hello)
+    w = read(raw, "welcome")
+    assert w["schemas"] == @tank_hello["schemas"]
+    assert w["field_bindings"] == ActorSync.Fields.manifest(ActorSync.Fields.prepare(v1[:types]))
+    c = {elem(raw, 0), w["session"]}
+    rows = regroup_snapshot(c, 1)
+    assert rows["tank-1"]["schema"] == 1
+    refute Map.has_key?(rows["tank-1"]["fields"], "temperature")
+    g = acquire_tank(c)
+    :ok = ActorSync.put_fields(Demo.World, "tank-1", %{"temperature" => 25, "fuel_liters" => 70})
+    put = read(c, "put")["entity"]
+    assert put["schema"] == 1 and put["fields"]["fuel_liters"] == 70
+    refute Map.has_key?(put["fields"], "temperature")
+    sample = valve_sample(g, 1, true)
+    send_msg(c, "sample", put_in(sample, ["properties", "tank-1", "temperature"], 10))
+    assert read(c, "error")["reason"] == "invalid_properties"
+    send_msg(c, "sample", Map.delete(sample, "properties"))
+    assert read(c, "error")["reason"] == "invalid_properties"
+    send_msg(c, "sample", sample)
+    sync(c)
+    stored = Demo.load(path).entities["tank-1"]
+    assert stored["schema"] == 2 and stored["fields"]["temperature"] == 25
+    assert stored["fields"]["valve_actual_open"]
+    :gen_tcp.close(elem(c, 0))
+    stop_supervised!(ActorSync)
+    start_supervised!({ActorSync, v2})
+    {b, rows} = ready(put_in(@tank_hello, ["schemas", "fuel_tank"], 2))
+    assert stored in rows
+    new = acquire_tank(b)
+    assert new["properties"]["tank-1"]["valve_actual_open"]
+    send_msg(b, "sample", valve_sample(g, 999, false))
+    assert read(b, "error")["reason"] == "invalid_grant"
+    assert Demo.load(path).entities["tank-1"] == stored
+  end
+
+  @tag :upgrade
+  test "missing or incompatible prior contracts are refused before granting", %{opts: opts} do
+    stop_supervised!(ActorSync)
+    old = Demo.Tank.schema()
+    opts = opts |> Demo.with_tank() |> tank_v2()
+
+    for prior <- [
+          nil,
+          %{old | fields: [{"fuel_liters", :integer, :elixir} | tl(old.fields)]},
+          %{old | fields: [{"fuel_liters", :double, :unreal_while_granted} | tl(old.fields)]},
+          %{old | fields: Enum.drop(old.fields, -1)},
+          %{old | commands: %{"extra" => %{}}},
+          Map.put(old, :semantics, %{"fuel_liters" => "gallons"})
+        ] do
+      rules = if prior, do: %{"fuel_tank" => prior}, else: %{}
+      start_supervised!({ActorSync, Keyword.put(opts, :compatible_types, rules)})
+      c = connect()
+      send_msg(c, "hello", @tank_hello)
+
+      assert %{
+               "reason" => "schema",
+               "type" => "fuel_tank",
+               "host_version" => 2,
+               "client_version" => 1
+             } = read(c, "error")
+
+      refute ActorSync.status(Demo.World).connected
+      stop_supervised!(ActorSync)
+    end
+  end
+
   @tag :regroup
   test "adapter defaults are resolved before interest checks and saved on load", %{
     opts: opts,
