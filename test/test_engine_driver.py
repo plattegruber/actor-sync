@@ -75,6 +75,28 @@ class EngineDriverTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     observe("outbound", "60.00 1")
 
+    @patch("engine.subprocess.Popen")
+    def test_siblings_require_simultaneous_readings_and_fresh_mount(self, popen):
+        popen.return_value.poll.return_value = None
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            log = root / "flight-6.log"
+            moving = "PROBE_MOUNT moving_host\nPROBE_MOUNT granted\n"
+            ship = "PROBE_OWNER outbound 10.0\nPROBE_OWNER outbound 11.0\n"
+            pair = "PROBE_PAIR 45.00 0 15.00 1\n"
+            text = moving + ship + "PROBE_TANK 45.00 0\nPROBE_TANK 15.00 1\n"
+            log.write_text(text)
+            with engine.game(["editor", "-ProbeMounted", "-ProbeSiblings"], root, 6) as observe:
+                with self.assertRaises(TimeoutError):
+                    observe("outbound", "45.00 0 15.00 1", timeout=.05)
+                log.write_text(text + pair)
+                observe("outbound", "45.00 0 15.00 1", mark=True)
+                log.write_text(text + pair + ship + pair)
+                with self.assertRaises(TimeoutError):
+                    observe("outbound", "45.00 0 15.00 1", fresh_mount=True, timeout=.05)
+                log.write_text(text + pair + moving + ship + pair)
+                observe("outbound", "45.00 0 15.00 1", fresh_mount=True)
+
     def test_missing_engine_stops_before_build(self):
         with tempfile.TemporaryDirectory() as folder:
             for system in ["Windows", "Darwin", "Linux"]:

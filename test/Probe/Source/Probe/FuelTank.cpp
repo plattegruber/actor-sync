@@ -50,6 +50,7 @@ void AMountedFuelTank::HandleBinding(FString Detail)
     if (Detail == TEXT("bound") && IsValid(Mount) && GetAttachParentActor() != Mount)
     {
         AttachToActor(Mount, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
-        SetActorRelativeLocation(FVector(0., 0., 200.));
+        const double Side = Sync->PersistentId == TEXT("tank-2") ? 300. : 0.;
+        SetActorRelativeLocation(FVector(0., Side, 200.));
     }
 }

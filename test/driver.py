@@ -13,9 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Host:
-    def __init__(self, folder, tank=False, mounted=False):
-        self.tank = tank or mounted
-        self.mounted = mounted
+    def __init__(self, folder, tank=False, mounted=False, siblings=False):
+        self.siblings = siblings
+        self.mounted = mounted or siblings
+        self.tank = tank or self.mounted
         self.path = Path(folder) / "world.state"
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -29,9 +30,10 @@ class Host:
         mix = shutil.which("mix.bat" if os.name == "nt" else "mix")
         if not mix:
             raise RuntimeError("Add Elixir 1.18 and OTP 27 to PATH first.")
+        mode = "siblings" if self.siblings else "mounted" if self.mounted else "tank"
         self.process = subprocess.Popen(
             [mix, "run", "test/driver.exs", str(self.path), str(self.port),
-             *(["mounted" if self.mounted else "tank"] if self.tank else [])],
+             *([mode] if self.tank else [])],
             cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True, encoding="utf8", errors="replace",
         )
@@ -87,9 +89,9 @@ class Host:
         self.kill()
         # Edit through an isolated host. The game cannot race the update by
         # connecting to the original port before the offline change commits.
-        editor = Host(self.path.parent, tank=True, mounted=self.mounted)
+        editor = Host(self.path.parent, tank=True, mounted=self.mounted, siblings=self.siblings)
         while editor.port == self.port:
-            editor = Host(self.path.parent, tank=True, mounted=self.mounted)
+            editor = Host(self.path.parent, tank=True, mounted=self.mounted, siblings=self.siblings)
         with editor:
             assert editor.ask()["tank"]["valve_actual_open"] is True
             assert editor.ask("fallback") == {"closed": True}

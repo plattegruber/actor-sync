@@ -35,6 +35,7 @@ defmodule Driver do
       owner: to_string(s.owners["ship"]),
       ship: s.entities["ship"],
       tank: get_in(s.entities, ["tank-1", "fields"]),
+      sibling: get_in(s.entities, ["tank-2", "fields"]),
       tank_seq: get_in(d, [:grants, group, :seq]) || 0,
       tank_parent: get_in(s.entities, ["tank-1", "parent_id"]),
       valve_writer: get_in(s.field_owners, ["tank-1", "valve_actual_open"]),
@@ -51,7 +52,8 @@ defmodule Driver do
 end
 
 [path, port | args] = System.argv()
-tank = args in [["tank"], ["mounted"]]
+mounted = args in [["mounted"], ["siblings"]]
+tank = mounted or args == ["tank"]
 
 opts =
   Demo.options(path,
@@ -63,7 +65,16 @@ opts =
 {:ok, _} = ActorSync.start_link(if tank, do: Demo.with_tank(opts), else: opts)
 
 if tank,
-  do: :ok = Demo.ensure_tank(Demo.World, if(args == ["mounted"], do: :mounted, else: :standalone))
+  do: :ok = Demo.ensure_tank(Demo.World, if(mounted, do: :mounted, else: :standalone))
+
+if args == ["siblings"] and not Map.has_key?(ActorSync.status(Demo.World).entities, "tank-2") do
+  sibling =
+    Demo.Tank.mounted("ship")
+    |> Map.put("entity_id", "tank-2")
+    |> put_in(["fields", "fuel_liters"], 12.0)
+
+  :ok = ActorSync.put(Demo.World, sibling)
+end
 
 Driver.reply(%{listening: true})
 
@@ -110,6 +121,15 @@ for line <- IO.stream(:stdio, :line) do
 
       Driver.reply(%{requested: true})
 
+    "mixed_edit" ->
+      {:error, :field_authority} =
+        ActorSync.put_fields(Demo.World, "tank-2", %{
+          "fuel_liters" => 99.0,
+          "valve_actual_open" => true
+        })
+
+      Driver.reply(%{denied: true})
+
     "fallback" ->
       :ok =
         ActorSync.put_fields(Demo.World, "tank-1", %{
@@ -117,6 +137,14 @@ for line <- IO.stream(:stdio, :line) do
           "valve_requested_open" => false,
           "valve_actual_open" => false
         })
+
+      if args == ["siblings"] do
+        :ok =
+          ActorSync.put_fields(Demo.World, "tank-2", %{
+            "fuel_liters" => 15.0,
+            "valve_actual_open" => true
+          })
+      end
 
       Driver.reply(%{closed: true})
 

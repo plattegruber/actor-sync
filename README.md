@@ -6,7 +6,7 @@ An Elixir authority service and an Unreal Engine plugin for persistent rigid bod
 
 **Breaking API change for [#7](https://github.com/plattegruber/actor-sync/issues/7)** — [Migrate to explicit bindings](docs/bindings-proposal.md). The game owns the vessel and tank classes. Every synchronized field requires a writer. [Win64 UE 5.9 passed the standalone migration on 9f48754](https://github.com/plattegruber/actor-sync/issues/7#issuecomment-8209760571). Rebuild the game and plugin together.
 
-[Mounted children](docs/bindings-proposal.md#mounted-tanks) have separate IDs and fields and share a parent's grant. Only the parent sends motion. The example game chooses the attachment and offset. The mounted Unreal runs still need engine validation.
+[Mounted children](docs/bindings-proposal.md#mounted-tanks) have separate IDs and fields and share a parent's grant. Only the parent sends motion. The example game chooses the attachment and offset. [Win64 testers verified mounted recovery on da40a91](https://github.com/plattegruber/actor-sync/issues/8#issuecomment-8210023400). The new two-child runner still needs engine validation.
 
 ## Start the demo
 

@@ -71,7 +71,7 @@ def game(command, folder, run):
     try:
         start = 0
 
-        def observed(mission, tank, timeout=30, mark=False):
+        def observed(mission, tank, timeout=30, mark=False, fresh_mount=False):
             nonlocal start
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
@@ -81,15 +81,17 @@ def game(command, folder, run):
                 assert "PROBE_DUPLICATE" not in text, log
                 assert "PROBE_LOCAL_OVERWRITE" not in text, log
                 assert "PROBE_BAD_MOUNT" not in text, log
-                if "-ProbeMounted" in command and not all(
-                        f"PROBE_MOUNT {phase}" in text for phase in ("moving_host", "granted")):
-                    time.sleep(.25)
-                    continue
                 # Ignore old observations after the host restart. Keep
                 # checking the entire log for invariant violations.
                 recent = text[start:]
+                mount_log = recent if fresh_mount else text
+                if "-ProbeMounted" in command and not all(
+                        f"PROBE_MOUNT {phase}" in mount_log for phase in ("moving_host", "granted")):
+                    time.sleep(.25)
+                    continue
+                marker = "PROBE_PAIR" if "-ProbeSiblings" in command else "PROBE_TANK"
                 xs = re.findall(r"PROBE_OWNER " + mission + r" ([-.0-9]+)", recent)
-                if len(xs) >= 2 and float(xs[-1]) > float(xs[0]) and f"PROBE_TANK {tank}" in recent:
+                if len(xs) >= 2 and float(xs[-1]) > float(xs[0]) and f"{marker} {tank}" in recent:
                     if mark:
                         start = len(text)
                     return float(xs[0])
@@ -137,6 +139,38 @@ def mounted_games(command, folder, port):
             assert reopened["session"] == restored["session"]
             observe("outbound", "60.00 1")
     return dict(initial=initial, opened=opened, offline=offline, restored=restored, reopened=reopened)
+
+
+def sibling_game(command, folder, port):
+    store = folder / "siblings"
+    store.mkdir()
+    host = Host(store, siblings=True)
+    host.port = port
+    command = [*command, "-ProbeMounted", "-ProbeSiblings"]
+    with host, game(command, folder, 6) as observe:
+        initial = host.until(lambda s: s["sequence"] >= 3, 240)
+        assert initial["bodies"] == ["ship"] and sorted(initial["members"]) == ["ship", "tank-1", "tank-2"]
+        assert initial["sibling"] == {"fuel_liters": 12, "valve_requested_open": False,
+                                      "valve_actual_open": False}
+        observe("outbound", "80.00 0 12.00 0", mark=True)
+        assert host.ask("open_valve") == {"requested": True}
+        opened = host.until(lambda s: s["tank"]["valve_actual_open"])
+        assert opened["sibling"] == initial["sibling"] and opened["session"] == initial["session"]
+        observe("outbound", "60.00 1 12.00 0", mark=True)
+        host.restart_with_closed_valve()
+        restored = host.until(lambda s: s["sequence"] >= 3, 90)
+        assert restored["session"] != opened["session"] and restored["count"] == 3
+        assert restored["tank"] == {"fuel_liters": 45, "valve_requested_open": False,
+                                     "valve_actual_open": False}
+        assert restored["sibling"] == {"fuel_liters": 15, "valve_requested_open": False,
+                                        "valve_actual_open": True}
+        observe("outbound", "45.00 0 15.00 1", mark=True, fresh_mount=True)
+        assert host.ask("open_valve") == {"requested": True}
+        reopened = host.until(lambda s: s["tank"]["valve_actual_open"])
+        assert reopened["session"] == restored["session"] and reopened["bodies"] == ["ship"]
+        assert reopened["sibling"] == restored["sibling"] and reopened["rejections"] == 0
+        observe("outbound", "60.00 1 15.00 1")
+    return dict(initial=initial, opened=opened, restored=restored, reopened=reopened)
 
 
 def run(root):
@@ -220,8 +254,9 @@ def run(root):
         evidence = dict(first=first, cruise=cruise, last=last, recovered=recovered, second=second,
                         rebound=rebound, reopened=reopened, hidden=hidden, coupled=coupled)
     evidence["mounted"] = mounted_games(command, folder, host.port)
+    evidence["siblings"] = sibling_game(command, folder, host.port)
     (folder / "result.json").write_text(json.dumps(evidence, indent=2))
-    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, valve fallback, live host restart, re-entry, group visibility retry and mounted child recovery")
+    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, valve fallback, live host restart, re-entry, group visibility retry and mounted sibling recovery")
 
 
 if __name__ == "__main__":

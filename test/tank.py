@@ -24,10 +24,13 @@ class TankPeer(Runtime):
         assert rules["fuel_liters"]["writer"] == "elixir"
         begin = self.read("begin")
         rows = [self.read("item")["entity"] for _ in range(begin["count"])]
-        assert sorted(e["entity_id"] for e in rows) == ["ship", "tank-1"]
-        tank = next(e for e in rows if e["entity_id"] == "tank-1")
+        expected_ids = ["ship", "tank-1"] + (["tank-2"] if host.siblings else [])
+        assert sorted(e["entity_id"] for e in rows) == expected_ids
+        self.children = {e["entity_id"]: e["fields"] for e in rows if e["type"] == "fuel_tank"}
         if host.mounted:
-            assert tank["parent_id"] == "ship" and "motion" not in tank
+            assert all(e["parent_id"] == "ship" and "motion" not in e
+                       for e in rows if e["type"] == "fuel_tank")
+        tank = next(e for e in rows if e["entity_id"] == "tank-1")
         self.fields = tank["fields"]
         self.send("ready", ref=self.read("end")["id"])
         self.send("acquire", group=tank["group"], rev=begin["rev"])
@@ -35,12 +38,16 @@ class TankPeer(Runtime):
         if host.mounted:
             assert set(self.grant["bodies"]) == {"ship"}
         assert self.grant["properties"] == {
-            "tank-1": {"valve_actual_open": self.fields["valve_actual_open"]}}
+            key: {"valve_actual_open": fields["valve_actual_open"]}
+            for key, fields in self.children.items()}
 
-    def sample(self, grant, valve):
-        self.send("sample", group=grant["group"], token=grant["token"], seq=1,
+    def sample(self, grant, valve, sibling=None, seq=1):
+        props = {"tank-1": {"valve_actual_open": valve}}
+        if sibling is not None:
+            props["tank-2"] = {"valve_actual_open": sibling}
+        self.send("sample", group=grant["group"], token=grant["token"], seq=seq,
                   at=grant["at"], bodies=grant["bodies"],
-                  properties={"tank-1": {"valve_actual_open": valve}})
+                  properties=props)
 
 
 def disconnect_open(host):
@@ -149,7 +156,45 @@ def mounted_rebind(host):
     print("PASS shared grant, one body, independent child ID, fallback and stale writer rejection")
 
 
+def sibling_isolation(host):
+    with host:
+        first = TankPeer(host)
+        assert first.children["tank-2"] == {"fuel_liters": 12, "valve_requested_open": False,
+                                           "valve_actual_open": False}
+        first.sample(first.grant, True)  # The second child's observation is missing.
+        assert first.read("error")["reason"] == "invalid_properties"
+        assert host.ask("mixed_edit") == {"denied": True}
+        unchanged = host.ask()
+        assert unchanged["sequence"] == 0 and unchanged["tank"] == first.fields
+        assert unchanged["sibling"] == first.children["tank-2"]
+        assert host.ask("open_valve") == {"requested": True}
+        assert first.read("put")["entity"]["entity_id"] == "tank-1"
+        first.sample(first.grant, True, False)
+        opened = host.until(lambda s: s["tank"]["valve_actual_open"])
+        assert opened["sibling"] == first.children["tank-2"]
+        host.restart_with_closed_valve()
+        first.close()
+        second = TankPeer(host)
+        assert second.session != first.session
+        assert second.children == {
+            "tank-1": {"fuel_liters": 45, "valve_requested_open": False, "valve_actual_open": False},
+            "tank-2": {"fuel_liters": 15, "valve_requested_open": False, "valve_actual_open": True}}
+        second.sample(first.grant, True, False, seq=777)
+        assert second.read("error")["reason"] == "invalid_grant"
+        restored = host.ask()
+        assert restored["tank"] == second.fields and restored["sibling"] == second.children["tank-2"]
+        assert host.ask("open_valve") == {"requested": True}
+        second.read("put")
+        second.sample(second.grant, True, True)
+        reopened = host.until(lambda s: s["tank"]["valve_actual_open"])
+        assert reopened["sibling"] == restored["sibling"] and reopened["bodies"] == ["ship"]
+        second.close()
+    print("PASS sibling isolation, atomic rejection, host restart and stale sequence 777")
+
+
 def run():
+    with tempfile.TemporaryDirectory() as folder:
+        sibling_isolation(Host(folder, siblings=True))
     with tempfile.TemporaryDirectory() as folder:
         mounted_rebind(Host(folder, mounted=True))
     with tempfile.TemporaryDirectory() as folder:

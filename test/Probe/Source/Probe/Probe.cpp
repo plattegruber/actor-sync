@@ -18,25 +18,33 @@ class FProbeModule : public FDefaultGameModuleImpl
     bool Reported = false;
     bool RequestedRefill = false;
     double OwnerSince = 0.;
-    TOptional<double> MountedStartX;
+    bool Siblings = false;
+    TWeakObjectPtr<AActor> ObservedMount;
+    double MountedStartX = 0.;
 
     void Observe(UWorld* World, ELevelTick, float)
     {
         if (!World || !World->IsGameWorld() || FPlatformTime::Seconds() < Next) return;
         Next = FPlatformTime::Seconds() + .2;
-        int32 TankCount = 0;
+        TSet<FString> TankIds;
+        AFuelTank* First = nullptr;
+        AFuelTank* Second = nullptr;
         for (TActorIterator<AFuelTank> It(World); It; ++It)
         {
-            if (++TankCount > 1) UE_LOG(LogTemp, Error, TEXT("PROBE_DUPLICATE tank"));
+            const FString& Id = It->Sync->PersistentId;
+            const bool IsSecond = Siblings && Id == TEXT("tank-2");
+            if (TankIds.Contains(Id) || (!IsSecond && Id != TEXT("tank-1")))
+                UE_LOG(LogTemp, Error, TEXT("PROBE_DUPLICATE tank %s"), *Id);
+            TankIds.Add(Id);
             if (!It->Sync->Bound) continue;
             if (It->Sync->AttachedFields)
             {
                 auto* Mount = It->Sync->BoundParent.Get();
                 if (!IsValid(Mount) || It->GetAttachParentActor() != Mount ||
-                    It->Sync->ParentId != TEXT("ship") || It->Sync->PersistentId != TEXT("tank-1") ||
+                    It->Sync->ParentId != TEXT("ship") ||
                     It->Sync->PhysicsOwner || It->GetRootComponent()->IsSimulatingPhysics() ||
                     !Mount->GetActorTransform().InverseTransformPosition(It->GetActorLocation()).Equals(
-                        FVector(0., 0., 200.), .5))
+                        FVector(0., IsSecond ? 300. : 0., 200.), .5))
                 {
                     UE_LOG(LogTemp, Error, TEXT("PROBE_BAD_MOUNT"));
                     continue;
@@ -44,9 +52,13 @@ class FProbeModule : public FDefaultGameModuleImpl
                 if (!It->Sync->HasGrant)
                 {
                     const double MountX = Mount->GetActorLocation().X;
-                    if (!MountedStartX.IsSet()) MountedStartX = MountX;
+                    if (ObservedMount.Get() != Mount)
+                    {
+                        ObservedMount = Mount;
+                        MountedStartX = MountX;
+                    }
                     auto* ParentSync = Mount->FindComponentByClass<UActorSyncComponent>();
-                    if (ParentSync && !ParentSync->RequestPhysics && MountX - MountedStartX.GetValue() >= 200.)
+                    if (ParentSync && !ParentSync->RequestPhysics && MountX - MountedStartX >= 200.)
                     {
                         UE_LOG(LogTemp, Display, TEXT("PROBE_MOUNT moving_host"));
                         ParentSync->AcquirePhysics();
@@ -63,8 +75,20 @@ class FProbeModule : public FDefaultGameModuleImpl
             // Opening only on request leaves the restart check dependent on
             // the host baseline for closing the valve.
             if (It->WantsValveOpen) It->IsValveOpen = true;
-            UE_LOG(LogTemp, Display, TEXT("PROBE_TANK %.2f %d"), It->FuelRemaining, It->IsValveOpen ? 1 : 0);
+            if (IsSecond) Second = *It;
+            else First = *It;
         }
+        if (Siblings && First && Second)
+        {
+            if (First->Sync->BoundParent.Get() != Second->Sync->BoundParent.Get())
+                UE_LOG(LogTemp, Error, TEXT("PROBE_BAD_MOUNT siblings"));
+            // Require both observations on the same tick and in stable ID order.
+            UE_LOG(LogTemp, Display, TEXT("PROBE_PAIR %.2f %d %.2f %d"),
+                First->FuelRemaining, First->IsValveOpen ? 1 : 0,
+                Second->FuelRemaining, Second->IsValveOpen ? 1 : 0);
+        }
+        else if (!Siblings && First)
+            UE_LOG(LogTemp, Display, TEXT("PROBE_TANK %.2f %d"), First->FuelRemaining, First->IsValveOpen ? 1 : 0);
         int32 Count = 0;
         AActorSyncVessel* Ship = nullptr;
         double X = 0.;
@@ -95,6 +119,7 @@ class FProbeModule : public FDefaultGameModuleImpl
 public:
     virtual void StartupModule() override
     {
+        Siblings = FParse::Param(FCommandLine::Get(), TEXT("ProbeSiblings"));
         auto* Settings = GetMutableDefault<UActorSyncSettings>();
         Settings->Classes.Add(TEXT("vessel"), TSoftClassPtr<AActor>(AActorSyncVessel::StaticClass()));
         Settings->Versions.Add(TEXT("vessel"), 1);

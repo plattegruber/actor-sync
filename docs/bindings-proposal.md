@@ -1,6 +1,6 @@
 # Explicit field bindings and ownership
 
-The migration for [#7](https://github.com/plattegruber/actor-sync/issues/7) changes both public APIs. The server and independent TCP peer exercise the flow below. Testers [verified the standalone C++ example](https://github.com/plattegruber/actor-sync/issues/7#issuecomment-8209760571) on UE 5.9. The mounted extension still needs an engine run.
+The migration for [#7](https://github.com/plattegruber/actor-sync/issues/7) changes both public APIs. The server and independent TCP peer exercise the flow below. Testers [verified the standalone C++ example](https://github.com/plattegruber/actor-sync/issues/7#issuecomment-8209760571) on UE 5.9. [Win64 testers verified mounted recovery on da40a91](https://github.com/plattegruber/actor-sync/issues/8#issuecomment-8210023400). The new two-child runner still needs engine validation.
 
 ## Upgrade from the vessel-specific API
 
@@ -228,7 +228,8 @@ void AMountedFuelTank::HandleBinding(FString Detail)
     if (Detail == TEXT("bound") && IsValid(Mount) && GetAttachParentActor() != Mount)
     {
         AttachToActor(Mount, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
-        SetActorRelativeLocation(FVector(0., 0., 200.));
+        const double Side = Sync->PersistentId == TEXT("tank-2") ? 300. : 0.;
+        SetActorRelativeLocation(FVector(0., Side, 200.));
     }
 }
 ```
