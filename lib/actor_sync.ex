@@ -26,7 +26,15 @@ defmodule ActorSync do
   """
   def put_fields(server, id, patch), do: GenServer.call(server, {:put_fields, id, patch})
 
+  @doc """
+  Publish a body with motion and group, or a field-only child with parent_id
+  instead. A child inherits its physical parent's handoff group.
+  """
   def put(server, entity), do: GenServer.call(server, {:put, entity})
+
+  @doc "Move an existing field-only child after both groups have returned to the host."
+  def reparent(server, id, parent_id), do: GenServer.call(server, {:reparent, id, parent_id})
+
   def delete(server, id), do: GenServer.call(server, {:delete, id})
   def status(server), do: GenServer.call(server, :status)
 

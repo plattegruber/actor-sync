@@ -1,6 +1,6 @@
 # Explicit field bindings and ownership
 
-The migration for [#7](https://github.com/plattegruber/actor-sync/issues/7) changes both public APIs. The server and independent TCP peer exercise the flow below. The updated Unreal game and automation checks still need an engine run.
+The migration for [#7](https://github.com/plattegruber/actor-sync/issues/7) changes both public APIs. The server and independent TCP peer exercise the flow below. Testers [verified the standalone C++ example](https://github.com/plattegruber/actor-sync/issues/7#issuecomment-8209760571) on UE 5.9. The mounted extension still needs an engine run.
 
 ## Upgrade from the vessel-specific API
 
@@ -54,9 +54,21 @@ The last property deliberately has the same name as a schema field. It stays at 
 
 ## Mounted tanks
 
-For a valve that should move with its ship, declare the valve and gauge fields on the **ship schema** and bind them to properties on the **ship Actor**. Use the ship’s existing sync component, persistent ID and grant. A child mesh or gameplay component can use those properties without enabling its own physics. Each mounted tank needs distinct wire keys and owner properties. This also gives Elixir the same disconnect behavior as the standalone example.
+Use a separate persistent child for equipment that can move between vehicles. Run `iex -S mix run examples/run.exs mounted` for a fresh two-entity demo in `demo.state.mounted`. On the first start the game creates `ship` and then calls the equivalent of the following.
 
-An independently identified tank such as `tank-1` currently requires its own movable physics root to report delegated fields. Sharing a group synchronizes the handoff but still enables simulation on each root. A separate attached Actor with its own ID and a field-only grant is unsupported. Turning off Request Physics leaves delegated fields with Elixir and blocks acquisition for the whole group.
+```elixir
+ActorSync.put(Demo.World, Demo.Tank.mounted("ship"))
+# After both groups have released and the destination exists
+ActorSync.reparent(Demo.World, "tank-1", "other-vehicle")
+```
+
+A child declares `parent_id` and omits motion, group and grounded. The host derives the group from the physical parent. The child keeps its ID, schema, fields and event history through a move. A move during a lease returns `{:error, :busy}`, including while a disconnected motion lease is still reserved. A physical parent with children cannot be deleted. Reparent or delete those children first. Nested children and switching an existing ID between independent physics and child mode are unsupported.
+
+In Unreal register `AMountedFuelTank` for `fuel_tank` in place of the standalone class. For the Probe game the `-ProbeMounted` switch selects this class. The child has **Attached Fields** enabled. Its **Request Physics** setting is ignored. The game leaves the child non-simulating, disables its collision and attaches it 200 cm above the parent. The plugin binds physical Actors first and supplies **Parent Id** and **Bound Parent** before broadcasting **On State**. A child binds only while its parent is available. Check **Has Grant** for authority over delegated fields. **Physics Owner** stays false on a child. An ordinary body with Request Physics off still blocks group acquisition.
+
+For Blueprint, use the tank bindings below and a movable, non-simulating root. Enable **Attached Fields**. On the `bound` notification compare **Get Attach Parent Actor** to **Bound Parent**. If different, use **Attach Actor To Actor**, choose your socket and set the relative transform once. Detach on `released` if appropriate. Field edits can trigger another `bound` notification, so leave an existing attachment alone. Control acquisition and release on the parent. The game chooses layout and collision policy.
+
+The child appears as `:attached` in `ActorSync.status(Demo.World).owners`. Its `field_owners` follow the parent's grant. Elixir can edit its delegated values immediately after confirmed disconnect. Host motion updates and checkpoints never assign the child a world pose. Include all participating entities in the interest set for a grant. If the application needs a headless world transform for attached equipment, derive it from the parent and game-defined layout.
 
 ## Elixir application
 
@@ -79,11 +91,18 @@ defmodule Demo.Tank do
   end
 
   def new(motion) do
+    Map.merge(initial(), %{
+      "group" => "valve-1",
+      "motion" => %{motion | "p" => [0, 20, 0], "v" => [0, 0, 0]}
+    })
+  end
+
+  def mounted(parent_id), do: Map.put(initial(), "parent_id", parent_id)
+
+  defp initial do
     %{
       "entity_id" => "tank-1",
       "type" => "fuel_tank",
-      "group" => "valve-1",
-      "motion" => %{motion | "p" => [0, 20, 0], "v" => [0, 0, 0]},
       "fields" => %{
         "fuel_liters" => 80.0,
         "valve_requested_open" => false,
@@ -140,6 +159,19 @@ public:
     // Deliberately unbound, despite having the same name as a wire field.
     UPROPERTY(BlueprintReadWrite, Category="Tank") double fuel_liters = -1.;
 };
+
+// Example game policy for a replaceable child with no independent body.
+UCLASS()
+class AMountedFuelTank : public AFuelTank
+{
+    GENERATED_BODY()
+public:
+    AMountedFuelTank();
+    virtual void PostInitializeComponents() override;
+
+private:
+    UFUNCTION() void HandleBinding(FString Detail);
+};
 ```
 
 ```cpp
@@ -170,6 +202,34 @@ FString AFuelTank::RequestRefill(double Liters)
     FActorSyncArguments Args;
     Args.Numbers.Add(TEXT("liters"), Liters);
     return Sync->ReportEvent(TEXT("request_refill"), Args);
+}
+
+AMountedFuelTank::AMountedFuelTank()
+{
+    Sync->AttachedFields = true;
+    Sync->RequestPhysics = false;
+    SetActorEnableCollision(false);
+}
+
+void AMountedFuelTank::PostInitializeComponents()
+{
+    Super::PostInitializeComponents();
+    Sync->OnState.AddUniqueDynamic(this, &AMountedFuelTank::HandleBinding);
+}
+
+void AMountedFuelTank::HandleBinding(FString Detail)
+{
+    if (Detail == TEXT("released"))
+    {
+        DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+        return;
+    }
+    AActor* Mount = Sync->BoundParent.Get();
+    if (Detail == TEXT("bound") && IsValid(Mount) && GetAttachParentActor() != Mount)
+    {
+        AttachToActor(Mount, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+        SetActorRelativeLocation(FVector(0., 0., 200.));
+    }
 }
 ```
 

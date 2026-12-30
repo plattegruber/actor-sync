@@ -56,6 +56,25 @@ class EngineDriverTest(unittest.TestCase):
                                "PROBE_OWNER return 156.0\n")
                 self.assertEqual(observe("return", "45.00 0"), 155)
 
+    @patch("engine.subprocess.Popen")
+    def test_mounted_probe_checks_offset_and_both_motion_phases(self, popen):
+        popen.return_value.poll.return_value = None
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            log = root / "flight-4.log"
+            text = ("PROBE_OWNER outbound 10.0\nPROBE_OWNER outbound 11.0\n"
+                    "PROBE_TANK 60.00 1\nPROBE_MOUNT granted\n")
+            log.write_text(text)
+            with engine.game(["editor", "-ProbeMounted"], root, 4) as observe:
+                with self.assertRaises(TimeoutError):
+                    observe("outbound", "60.00 1", timeout=.05)
+                text = "PROBE_MOUNT moving_host\n" + text
+                log.write_text(text)
+                self.assertEqual(observe("outbound", "60.00 1"), 10.)
+                log.write_text(text + "PROBE_BAD_MOUNT\n")
+                with self.assertRaises(AssertionError):
+                    observe("outbound", "60.00 1")
+
     def test_missing_engine_stops_before_build(self):
         with tempfile.TemporaryDirectory() as folder:
             for system in ["Windows", "Darwin", "Linux"]:

@@ -1,10 +1,13 @@
 Code.require_file("demo.exs", __DIR__)
-tank = System.argv() == ["tank"]
 
-opts =
-  if tank, do: Demo.with_tank(Demo.options("demo.state.tank")), else: Demo.options("demo.state")
+{opts, mode} =
+  case System.argv() do
+    ["mounted"] -> {Demo.with_tank(Demo.options("demo.state.mounted")), :mounted}
+    ["tank"] -> {Demo.with_tank(Demo.options("demo.state.tank")), :standalone}
+    _ -> {Demo.options("demo.state"), nil}
+  end
 
 {:ok, supervisor} = ActorSync.start_link(opts)
-if tank, do: :ok = Demo.ensure_tank(Demo.World)
+if mode, do: :ok = Demo.ensure_tank(Demo.World, mode)
 Process.unlink(supervisor)
 IO.puts("ActorSync demo on loopback port 4141")

@@ -87,7 +87,7 @@ namespace ActorSyncFields
         {
             const auto& B = C.Bindings[I];
             const bool Delegated = B.Writer == EActorSyncWriter::UnrealWhileGranted;
-            if (Grant ? !Delegated : (Delegated && C.PhysicsOwner)) continue;
+            if (Grant ? !Delegated : (Delegated && C.HasGrant)) continue;
             auto* P = Resolved[I];
             if (auto* Bool = CastField<FBoolProperty>(P))
                 Bool->SetPropertyValue_InContainer(C.GetOwner(),Values->GetBoolField(B.Field));
@@ -103,7 +103,7 @@ namespace ActorSyncFields
 
     bool Capture(UActorSyncComponent& C, FJsonObject& Group)
     {
-        if (!C.PhysicsOwner || !IsValid(C.GetOwner())) return false;
+        if (!C.HasGrant || !IsValid(C.GetOwner())) return false;
         Json Values;
         for (const auto& B : C.Bindings)
         {

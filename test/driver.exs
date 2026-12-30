@@ -27,6 +27,7 @@ defmodule Driver do
   def status(path) do
     s = ActorSync.status(Demo.World)
     d = Demo.load(path)
+    group = get_in(s.entities, ["tank-1", "group"])
 
     %{
       session: s.session,
@@ -34,7 +35,10 @@ defmodule Driver do
       owner: to_string(s.owners["ship"]),
       ship: s.entities["ship"],
       tank: get_in(s.entities, ["tank-1", "fields"]),
-      tank_seq: get_in(d, [:grants, "valve-1", :seq]) || 0,
+      tank_seq: get_in(d, [:grants, group, :seq]) || 0,
+      tank_parent: get_in(s.entities, ["tank-1", "parent_id"]),
+      valve_writer: get_in(s.field_owners, ["tank-1", "valve_actual_open"]),
+      bodies: get_in(d, [:grants, "flight", :body_ids]) || [],
       count: map_size(s.entities),
       rejections: s.rejections,
       members: get_in(d, [:grants, "flight", :ids]) || [],
@@ -47,7 +51,7 @@ defmodule Driver do
 end
 
 [path, port | args] = System.argv()
-tank = args == ["tank"]
+tank = args in [["tank"], ["mounted"]]
 
 opts =
   Demo.options(path,
@@ -57,7 +61,9 @@ opts =
   )
 
 {:ok, _} = ActorSync.start_link(if tank, do: Demo.with_tank(opts), else: opts)
-if tank, do: :ok = Demo.ensure_tank(Demo.World)
+
+if tank,
+  do: :ok = Demo.ensure_tank(Demo.World, if(args == ["mounted"], do: :mounted, else: :standalone))
 
 Driver.reply(%{listening: true})
 

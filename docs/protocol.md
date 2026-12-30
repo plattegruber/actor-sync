@@ -12,7 +12,7 @@ pending -> bound -> acquire -> grant -> sample* -> release -> released
                                  +--- lease expired -> host
 ```
 
-hello carries key, role physics and schemas (type to integer). welcome assigns a fresh session and returns lease, heartbeat, interval (ms), at and schemas. One runtime only. begin/end bracket a complete replacement at rev. item carries entity. Stage until end. Subsequent put(entity) and delete(entity_id) advance world rev by exactly one per mutation. Ignore repeats, request refresh on gaps. Server serializes snapshot and subsequent mutations. Replace on reconnect. Entity includes entity_id, type, schema, binding, group, rev, fields and motion. Host selects the visible set. A process replacement republishes by stable ID. Camera visibility has no protocol meaning.
+hello carries key, role physics and schemas (type to integer). welcome assigns a fresh session and returns lease, heartbeat, interval (ms), at and schemas. One runtime only. begin/end bracket a complete replacement at rev. item carries entity. Stage until end. Subsequent put(entity) and delete(entity_id) advance world rev by exactly one per mutation. Ignore repeats, request refresh on gaps. Server serializes snapshot and subsequent mutations. Replace on reconnect. Entity includes entity_id, type, schema, binding, group, rev, fields and either motion or parent_id. Host selects the visible set. A process replacement republishes by stable ID. Camera visibility has no protocol meaning.
 
 acquire(group,rev) declares all members ready. grant(group,token,at,bodies) supplies state keyed by entity ID. sample/release include group, token, increasing seq, at and complete bodies. released confirms release. ping/pong renews the session. Each group must independently supply a valid checkpoint within every lease interval. Timeouts use monotonic time. Disconnect retains grants until expiry. Never retry old poses. On long stalls stop physics and reconnect. Use server time plus elapsed local time with half measured RTT correction, reject future samples beyond 250 ms. Lease safety must account for network delay.
 
@@ -32,7 +32,7 @@ All messages use the envelope above, including errors. The normative peer exampl
 | ready / refresh | ref / none | Refresh replaces the set. Release active groups first, or reconnect. |
 | put / delete / leave / cursor | rev plus entity / entity_id / entity_id / nothing | Leave is reversible. Cursor advances past a hidden change. Deletion reserves the ID forever. |
 | poses | rev, bodies | Optional host-only visual samples in batches of 64, discard on revision mismatch. |
-| acquire / grant | group, rev / group, bodies, token, at, ref | The applied world revision must match the host. Group membership equals the keys of bodies. Only fully visible, ungrounded groups qualify. |
+| acquire / grant | group, rev / group, bodies, token, at, ref | The applied world revision must match the host. The keys of bodies are exactly the physical members. Attached children participate through properties. Only fully visible, ungrounded groups qualify. |
 | sample / release | group, token, seq, at, bodies | Each body's at equals envelope at. Sequence strictly increases, time never decreases. Reject samples at least a lease old or over 250 ms ahead. There is no sample acknowledgement. |
 | released | ref, group | Retry the exact release until acknowledged or session loss. Last successful release per group is cached. |
 | ping / pong | none / ref, at | Server extends session lease on ping. Accepted checkpoints renew the per-group deadline. One stalled group closes the whole session and returns every group to the host. |
@@ -63,3 +63,11 @@ The snapshot and ordinary put contain all fields. A connected writer ignores inb
 A confirmed session loss fences the old socket immediately. Elixir may then edit all fields, including those marked unreal_while_granted. The existing motion lease can still delay granting a replacement. With a silent partition, takeover waits for expiry. On return the authoritative snapshot and new grant replace all offline local changes. A host patch that races an active grant fails atomically with field_authority.
 
 Commands and events carry flat argument objects. The game declares allowed names on each component. Strings and entity IDs use Strings, numbers use Numbers, and booleans use Flags. The host checks the exact argument keys and types. An event is a request. Only host policy can produce a field patch from it. A successful patch updates the entity, revision, event fingerprint and result in one save, then sends put followed by committed. Replaying the same request returns only committed. Changed payloads using the same ID fail with id_conflict.
+
+## Attached children
+
+Clients that can bind field-only children send `"attached_fields":1` in hello. An older peer receives `attached_fields_required` if the world contains any such child. Adding a child while an incompatible client is connected also fails. Standalone worlds still accept existing peers.
+
+A child item or put includes a stable entity_id, a parent_id naming one physical entity and that parent's group. It has no motion or grounded flag. The host rejects invalid parents, nested children and conflicting groups. All members must be visible and bound to acquire the group. Grants, samples and releases carry only physical members in bodies. The full set of delegated properties still covers both physical and attached members. Supplying a child pose or omitting any delegated field invalidates the entire checkpoint. Host poses and advance callbacks cover physical bodies only.
+
+Reparenting after release is a revisioned put under the same child ID. No prior token remains valid for new samples. The new grant supplies the latest delegated baseline. The client resolves the parent locally by ID and leaves the socket, relative transform and any attachment behavior to the application.

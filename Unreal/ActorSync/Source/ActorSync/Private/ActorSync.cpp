@@ -25,8 +25,11 @@ namespace
     }
     void PhysicsOff(UActorSyncComponent* C)
     {
-        if (auto* Body = Root(C)) Body->SetSimulatePhysics(false);
-        if (IsValid(C)) C->PhysicsOwner = false;
+        if (!IsValid(C)) return;
+        if (!C->AttachedFields)
+            if (auto* Body = Root(C)) Body->SetSimulatePhysics(false);
+        C->PhysicsOwner = false;
+        C->HasGrant = false;
     }
     TArray<TSharedPtr<FJsonValue>> Numbers(std::initializer_list<double> List)
     {
@@ -115,11 +118,13 @@ void UActorSyncComponent::Complete(const FString& Id,const FString& Result)
 }
 void UActorSyncComponent::AcquirePhysics()
 {
+    if (AttachedFields) return;
     RequestPhysics=true;
     if (auto* S=Service(this)) S->Resume(S->GroupFor(PersistentId));
 }
 void UActorSyncComponent::ReleasePhysics()
 {
+    if (AttachedFields) return;
     RequestPhysics=false;
     if (auto* S=Service(this)) S->Release(S->GroupFor(PersistentId));
 }
@@ -227,6 +232,10 @@ void UActorSyncWorld::Unregister(UActorSyncComponent* C)
     if (Leases.Contains(GroupFor(Id))) Checkpoint(GroupFor(Id),true);
     Spawned.Remove(C->GetOwner());
     Drop(Id);
+    TArray<FString> Dependents;
+    for (const auto& Pair : Bindings)
+        if (auto* Child=Pair.Value.Get(); Child && Child->ParentId==Id) Dependents.Add(Pair.Key);
+    for (const auto& ChildId : Dependents) Drop(ChildId);
 }
 void UActorSyncWorld::Drop(const FString& Id)
 {
@@ -238,6 +247,8 @@ void UActorSyncWorld::Drop(const FString& Id)
     {
         PhysicsOff(C);
         C->Bound=false;
+        C->BoundParent=nullptr;
+        C->ParentId.Empty();
         auto* Actor=C->GetOwner();
         const bool Owned=Spawned.Remove(Actor)>0;
         if (!Owned && IsValid(Actor)) Actor->SetActorHiddenInGame(true);
@@ -269,11 +280,28 @@ void UActorSyncWorld::Reconcile()
     TArray<FString> Ids;
     Bindings.GetKeys(Ids);
     for (const auto& Id:Ids) if (!Entities.Contains(Id)) Drop(Id);
-    for (const auto& Pair:Entities)
+    // Bind the physical actors first, regardless of snapshot/map order.
+    TArray<FString> Ordered, Children;
+    for (const auto& Pair : Entities)
     {
-        const FString Id=Pair.Key;
-        const Json E=Pair.Value;
+        if (Pair.Value->HasField(TEXT("parent_id"))) Children.Add(Pair.Key);
+        else Ordered.Add(Pair.Key);
+    }
+    Ordered.Append(Children);
+    for (const auto& Id : Ordered)
+    {
+        const Json E=Entities.FindRef(Id);
         const FString Type=E->GetStringField(TEXT("type"));
+        FString ParentId;
+        const bool Child=E->TryGetStringField(TEXT("parent_id"),ParentId);
+        auto* Parent=Child ? Bindings.FindRef(ParentId).Get() : nullptr;
+        if (Child && (!Parent || Parent->AttachedFields || !IsValid(Parent->GetOwner()) ||
+                      GroupFor(Id)!=GroupFor(ParentId) || E->HasField(TEXT("motion"))))
+        {
+            Drop(Id);
+            Reject(TEXT("parent pending ")+ParentId+TEXT(" for ")+Id);
+            continue;
+        }
         auto* C=Bindings.FindRef(Id).Get();
         if (!C) C=Placed.FindRef(Id).Get();
         if (!C && E->GetStringField(TEXT("binding"))==TEXT("spawn_if_missing"))
@@ -292,12 +320,15 @@ void UActorSyncWorld::Reconcile()
                 else { if (Actor) Actor->Destroy(); C=nullptr; }
             }
         }
-        if (!C || C->TypeKey!=Type || !Root(C))
+        if (!C || C->TypeKey!=Type || C->AttachedFields!=Child || (!Child && !Root(C)))
         {
-            Reject(TEXT("binding pending ")+Id);
+            Reject(Type+TEXT(" binding pending ")+Id+TEXT(" (check class, root and Attached Fields)"));
+            if (C && !C->Bound && Spawned.Remove(C->GetOwner())) C->GetOwner()->Destroy();
             continue;
         }
-        if (C->Bound && C->Revision==E->GetNumberField(TEXT("rev")) && !Staging) continue;
+        AActor* ParentActor=Parent ? Parent->GetOwner() : nullptr;
+        if (C->Bound && C->Revision==E->GetNumberField(TEXT("rev")) &&
+            C->BoundParent.Get()==ParentActor && !Staging) continue;
         FString Error;
         if (!ActorSyncFields::Install(*C,Contracts,ActorSyncFields::Child(E,TEXT("fields")),false,Error))
         {
@@ -307,7 +338,7 @@ void UActorSyncWorld::Reconcile()
             continue;
         }
         Targets.Remove(Id);
-        if (!C->PhysicsOwner && !Apply(C,E->GetObjectField(TEXT("motion")),false))
+        if (!Child && !C->PhysicsOwner && !Apply(C,E->GetObjectField(TEXT("motion")),false))
         {
             Failed=true;
             Reject(TEXT("invalid baseline ")+Id);
@@ -315,6 +346,8 @@ void UActorSyncWorld::Reconcile()
         }
         Bindings.Add(Id,C);
         C->GetOwner()->SetActorHiddenInGame(false);
+        C->ParentId=ParentId;
+        C->BoundParent=ParentActor;
         C->Bound=true;
         C->Revision=static_cast<int64>(E->GetNumberField(TEXT("rev")));
         C->OnState.Broadcast(TEXT("bound"));
@@ -333,7 +366,7 @@ void UActorSyncWorld::TryAcquire()
         bool Grounded=false;
         Pair.Value->TryGetBoolField(TEXT("grounded"),Grounded);
         auto* C=Bindings.FindRef(Pair.Key).Get();
-        if (!C || !C->RequestPhysics || Grounded) Missing.Add(Group);
+        if (!C || (!C->AttachedFields && !C->RequestPhysics) || Grounded) Missing.Add(Group);
     }
     for (const auto& Group:Groups)
     {
@@ -376,15 +409,19 @@ void UActorSyncWorld::Checkpoint(const FString& Group, bool Final)
     for (const FString& EntityId:*GroupIds)
     {
         auto* C=Bindings.FindRef(EntityId).Get();
-        auto* Body=Root(C);
-        if (!Body || !C->PhysicsOwner) { Failed=true; return; }
+        if (!C || !C->HasGrant) { Failed=true; return; }
         if (!ActorSyncFields::Capture(*C,*Properties))
         {
             Reject(TEXT("invalid properties for ")+EntityId);
             Failed=true;
             return;
         }
-        Bodies->SetObjectField(EntityId,Capture(Body,At));
+        if (!C->AttachedFields)
+        {
+            auto* Body=Root(C);
+            if (!Body || !C->PhysicsOwner) { Failed=true; return; }
+            Bodies->SetObjectField(EntityId,Capture(Body,At));
+        }
         if (Final) PhysicsOff(C);
     }
     if (Properties->Values.Num()) M->SetObjectField(TEXT("properties"),Properties);
@@ -564,7 +601,7 @@ void UActorSyncWorld::Handle(const Json& M)
         {
             const FString EntityId(*Pair.Key);
             auto* C=Bindings.FindRef(EntityId).Get();
-            if (!C || C->PhysicsOwner) continue;
+            if (!C || C->AttachedFields || C->PhysicsOwner) continue;
             auto Motion=Pair.Value->AsObject();
             FVector P;
             if (!Motion || Motion->GetStringField(TEXT("frame"))!=TEXT("world") || Motion->GetNumberField(TEXT("origin"))!=0 ||
@@ -620,12 +657,19 @@ void UActorSyncWorld::Handle(const Json& M)
                 Failed=true;
                 return;
             }
+            if (C && C->AttachedFields)
+            {
+                if (!IsValid(C->BoundParent.Get()) || Bodies->HasField(E.Key)) { Failed=true; return; }
+                C->HasGrant=true;
+                continue;
+            }
             if (!C || !C->RequestPhysics || !Apply(C,Bodies->GetObjectField(E.Key),true))
             {
                 Reject(TEXT("handoff failed ")+E.Key);
                 Failed=true;
                 return;
             }
+            C->HasGrant=true;
             Targets.Remove(E.Key);
             ++Count;
         }
@@ -707,6 +751,7 @@ void UActorSyncWorld::Tick(float DeltaTime)
         auto Versions=MakeShared<FJsonObject>();
         for (const auto& T:Settings->Versions) Versions->SetNumberField(T.Key,T.Value);
         Hello->SetNumberField(TEXT("field_bindings"),1);
+        Hello->SetNumberField(TEXT("attached_fields"),1);
         Hello->SetBoolField(TEXT("poses"),true);
         Hello->SetObjectField(TEXT("schemas"),Versions);
         Hello->SetStringField(TEXT("role"),TEXT("physics"));
@@ -741,7 +786,7 @@ void UActorSyncWorld::Tick(float DeltaTime)
     for (const auto& Pair:Targets)
     {
         auto* C=Bindings.FindRef(Pair.Key).Get();
-        if (auto* Body=Root(C); Body && !C->PhysicsOwner)
+        if (auto* Body=Root(C); Body && !C->AttachedFields && !C->PhysicsOwner)
         {
             const FVector P=Body->GetComponentLocation(), Target=Pair.Value.GetLocation();
             const double Alpha=FVector::DistSquared(P,Target)>25000000. ? 1. : FMath::Clamp(DeltaTime/Interval,0.,1.);

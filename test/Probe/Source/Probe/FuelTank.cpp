@@ -25,3 +25,31 @@ FString AFuelTank::RequestRefill(double Liters)
     Args.Numbers.Add(TEXT("liters"), Liters);
     return Sync->ReportEvent(TEXT("request_refill"), Args);
 }
+
+AMountedFuelTank::AMountedFuelTank()
+{
+    Sync->AttachedFields = true;
+    Sync->RequestPhysics = false;
+    SetActorEnableCollision(false);
+}
+
+void AMountedFuelTank::PostInitializeComponents()
+{
+    Super::PostInitializeComponents();
+    Sync->OnState.AddUniqueDynamic(this, &AMountedFuelTank::HandleBinding);
+}
+
+void AMountedFuelTank::HandleBinding(FString Detail)
+{
+    if (Detail == TEXT("released"))
+    {
+        DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+        return;
+    }
+    AActor* Mount = Sync->BoundParent.Get();
+    if (Detail == TEXT("bound") && IsValid(Mount) && GetAttachParentActor() != Mount)
+    {
+        AttachToActor(Mount, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+        SetActorRelativeLocation(FVector(0., 0., 200.));
+    }
+}

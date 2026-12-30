@@ -16,7 +16,7 @@ class TankPeer(Runtime):
         self.stream = self.socket.makefile("rb")
         self.session = ""
         self.send("hello", role="physics", key=fixture["hello"]["key"],
-                  schemas={"vessel": 1, "fuel_tank": 1}, field_bindings=1)
+                  schemas={"vessel": 1, "fuel_tank": 1}, field_bindings=1, attached_fields=1)
         welcome = self.read("welcome")
         self.session = welcome["session"]
         rules = welcome["field_bindings"]["fuel_tank"]
@@ -25,15 +25,20 @@ class TankPeer(Runtime):
         begin = self.read("begin")
         rows = [self.read("item")["entity"] for _ in range(begin["count"])]
         assert sorted(e["entity_id"] for e in rows) == ["ship", "tank-1"]
-        self.fields = next(e["fields"] for e in rows if e["entity_id"] == "tank-1")
+        tank = next(e for e in rows if e["entity_id"] == "tank-1")
+        if host.mounted:
+            assert tank["parent_id"] == "ship" and "motion" not in tank
+        self.fields = tank["fields"]
         self.send("ready", ref=self.read("end")["id"])
-        self.send("acquire", group="valve-1", rev=begin["rev"])
+        self.send("acquire", group=tank["group"], rev=begin["rev"])
         self.grant = self.read("grant")
+        if host.mounted:
+            assert set(self.grant["bodies"]) == {"ship"}
         assert self.grant["properties"] == {
             "tank-1": {"valve_actual_open": self.fields["valve_actual_open"]}}
 
     def sample(self, grant, valve):
-        self.send("sample", group="valve-1", token=grant["token"], seq=1,
+        self.send("sample", group=grant["group"], token=grant["token"], seq=1,
                   at=grant["at"], bodies=grant["bodies"],
                   properties={"tank-1": {"valve_actual_open": valve}})
 
@@ -124,7 +129,29 @@ def commands_and_refill(host):
     print("PASS vessel command, tank refill and duplicate receipt without a second edit")
 
 
+def mounted_rebind(host):
+    with host:
+        old = disconnect_open(host)
+        assert host.ask()["valve_writer"] == "elixir"
+        assert host.ask("fallback") == {"closed": True}
+        host.until(lambda s: s["owner"] == "host")
+        second = TankPeer(host)
+        state = host.ask()
+        assert state["bodies"] == ["ship"] and state["valve_writer"] == "unreal"
+        assert second.fields == {"fuel_liters": 45, "valve_requested_open": False,
+                                 "valve_actual_open": False}
+        second.sample(old, True)
+        assert second.read("error")["reason"] == "invalid_grant"
+        assert not host.ask()["tank"]["valve_actual_open"]
+        second.sample(second.grant, True)
+        host.until(lambda s: s["tank"]["valve_actual_open"])
+        second.close()
+    print("PASS shared grant, one body, independent child ID, fallback and stale writer rejection")
+
+
 def run():
+    with tempfile.TemporaryDirectory() as folder:
+        mounted_rebind(Host(folder, mounted=True))
     with tempfile.TemporaryDirectory() as folder:
         commands_and_refill(Host(folder, tank=True))
     with tempfile.TemporaryDirectory() as folder:

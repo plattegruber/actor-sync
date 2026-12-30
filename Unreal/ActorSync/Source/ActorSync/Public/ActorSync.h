@@ -60,6 +60,12 @@ class ACTORSYNC_API UActorSyncComponent : public UActorComponent
 public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync", meta=(ExposeOnSpawn=true)) FString PersistentId;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync") FString TypeKey;
+    // A field-only child never contributes motion. The game decides how to
+    // attach it to BoundParent in the bound notification.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Sync") bool AttachedFields = false;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") FString ParentId;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") TObjectPtr<AActor> BoundParent;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") bool HasGrant = false;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync") bool RequestPhysics = true;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Sync") TArray<FActorSyncBinding> Bindings;
     UPROPERTY(BlueprintReadOnly, Category="Sync") bool Bound = false;

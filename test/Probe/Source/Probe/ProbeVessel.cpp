@@ -5,6 +5,8 @@
 #include "Engine/StaticMesh.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Engine/World.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 
 AActorSyncVessel::AActorSyncVessel()
 {
@@ -34,6 +36,8 @@ AActorSyncVessel::AActorSyncVessel()
 void AActorSyncVessel::PostInitializeComponents()
 {
     Super::PostInitializeComponents();
+    // In the mounted probe, exercise host pose streaming before acquisition.
+    if (FParse::Param(FCommandLine::Get(), TEXT("ProbeMounted"))) Sync->RequestPhysics = false;
     Sync->OnState.AddUniqueDynamic(this, &AActorSyncVessel::SyncState);
     Sync->OnCommand.AddUniqueDynamic(this, &AActorSyncVessel::HandleCommand);
 }

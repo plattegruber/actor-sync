@@ -19,3 +19,16 @@ public:
     // Deliberately unbound, despite having the same name as a wire field.
     UPROPERTY(BlueprintReadWrite, Category="Tank") double fuel_liters = -1.;
 };
+
+// Example game policy for a replaceable child with no independent body.
+UCLASS()
+class AMountedFuelTank : public AFuelTank
+{
+    GENERATED_BODY()
+public:
+    AMountedFuelTank();
+    virtual void PostInitializeComponents() override;
+
+private:
+    UFUNCTION() void HandleBinding(FString Detail);
+};

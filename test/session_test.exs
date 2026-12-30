@@ -717,11 +717,11 @@ defmodule SessionTest do
                 "field_bindings" => 1,
                 "schemas" => %{"vessel" => 1, "fuel_tank" => 1}
               })
-  defp add_tank(opts) do
+  defp add_tank(opts, tank \\ Demo.Tank.new(@fixture["motion"])) do
     stop_supervised!(ActorSync)
     opts = Demo.with_tank(opts)
     start_supervised!({ActorSync, opts})
-    :ok = ActorSync.put(Demo.World, Demo.Tank.new(@fixture["motion"]))
+    :ok = ActorSync.put(Demo.World, tank)
     opts
   end
 
@@ -732,6 +732,104 @@ defmodule SessionTest do
 
   defp valve_sample(g, seq, value) do
     Map.put(sample(g, seq), "properties", %{"tank-1" => %{"valve_actual_open" => value}})
+  end
+
+  @mounted_hello Map.put(@tank_hello, "attached_fields", 1)
+
+  @tag :mounted
+  test "child checkpoints share the parent token and cannot add a body or overwrite host fields",
+       %{opts: opts, path: path} do
+    opts = add_tank(opts, Demo.Tank.mounted("ship"))
+    old = connect()
+    send_msg(old, "hello", @tank_hello)
+    assert read(old, "error")["reason"] == "attached_fields_required"
+    {c, rows} = ready(@mounted_hello)
+    assert [child] = Enum.filter(rows, &(&1["parent_id"] == "ship"))
+    assert child["group"] == "flight" and not Map.has_key?(child, "motion")
+    g = grant(c)
+    assert Map.keys(g["bodies"]) == ["ship"]
+    assert g["properties"] == %{"tank-1" => %{"valve_actual_open" => false}}
+    s = ActorSync.status(Demo.World)
+    assert s.owners == %{"ship" => :physics, "tank-1" => :attached}
+    assert s.field_owners["tank-1"]["valve_actual_open"] == :unreal
+    assert {:error, :field_authority} = Demo.Tank.close_valve(Demo.World)
+    :ok = ActorSync.put_fields(Demo.World, "tank-1", %{"fuel_liters" => 60})
+    assert read(c, "put")["entity"]["fields"]["fuel_liters"] == 60
+    msg = put_in(valve_sample(g, 1, true), ["bodies", "ship", "p"], [160, 0, 0])
+    send_msg(c, "sample", put_in(msg, ["bodies", "tank-1"], g["bodies"]["ship"]))
+    assert read(c, "error")["reason"] == "motion"
+    send_msg(c, "sample", put_in(msg, ["properties", "tank-1", "fuel_liters"], 100))
+    assert read(c, "error")["reason"] == "invalid_properties"
+    send_msg(c, "sample", Map.delete(msg, "properties"))
+    assert read(c, "error")["reason"] == "invalid_properties"
+    assert x(ship()) == 100
+    send_msg(c, "sample", msg)
+    sync(c)
+    assert x(ship()) == 160
+    assert Demo.load(path).entities["tank-1"]["fields"]["valve_actual_open"]
+    stop_supervised!(ActorSync)
+    start_supervised!({ActorSync, opts})
+    {b, rows} = ready(@mounted_hello)
+    assert Enum.sort(Enum.map(rows, & &1["entity_id"])) == ["ship", "tank-1"]
+    next = grant(b)
+    assert next["properties"]["tank-1"]["valve_actual_open"]
+    send_msg(b, "sample", valve_sample(g, 99, false))
+    assert read(b, "error")["reason"] == "invalid_grant"
+    send_msg(b, "release", valve_sample(next, 1, false))
+    read(b, "released")
+    tank = ActorSync.status(Demo.World).entities["tank-1"]
+    refute tank["fields"]["valve_actual_open"]
+    refute Map.has_key?(tank, "motion")
+  end
+
+  @tag :mounted
+  test "reparenting preserves the child and requires two idle groups", %{opts: opts} do
+    add_tank(opts, Demo.Tank.mounted("ship"))
+    assert {:error, :has_children} = ActorSync.delete(Demo.World, "ship")
+
+    for bad <- [
+          Demo.Tank.mounted("missing"),
+          Demo.Tank.mounted("tank-1"),
+          Map.put(Demo.Tank.mounted("ship"), "group", "other"),
+          Map.put(Demo.Tank.mounted("ship"), "motion", @fixture["motion"])
+        ] do
+      assert {:error, :invalid_parent} = ActorSync.put(Demo.World, bad)
+    end
+
+    :ok = ActorSync.put(Demo.World, %{ship() | "entity_id" => "other", "group" => "second"})
+    {c, _} = ready(@mounted_hello)
+    g = grant(c)
+    assert {:error, :busy} = ActorSync.reparent(Demo.World, "tank-1", "other")
+    send_msg(c, "release", valve_sample(g, 1, true))
+    read(c, "released")
+    :ok = ActorSync.reparent(Demo.World, "tank-1", "other")
+    moved = read(c, "put")["entity"]
+    assert moved["entity_id"] == "tank-1" and moved["group"] == "second"
+    assert moved["parent_id"] == "other" and moved["fields"]["valve_actual_open"]
+    assert grant(c)["properties"] == %{}
+    assert {:error, :busy} = ActorSync.reparent(Demo.World, "tank-1", "ship")
+    send_msg(c, "acquire", %{"group" => "second", "rev" => ActorSync.status(Demo.World).rev})
+    next = read(c, "grant")
+    assert Map.keys(next["bodies"]) == ["other"]
+    assert next["properties"]["tank-1"]["valve_actual_open"]
+  end
+
+  @tag :mounted
+  test "pose batches omit children and a lease expiry restores child writes", %{
+    opts: opts,
+    time: t
+  } do
+    add_tank(opts, Demo.Tank.mounted("ship"))
+    {c, _} = ready(Map.put(@mounted_hello, "poses", true))
+    assert Map.keys(read(c, "poses")["bodies"]) == ["ship"]
+    g = grant(c)
+    send_msg(c, "sample", valve_sample(g, 1, true))
+    sync(c)
+    Agent.update(t, fn _ -> 5000 end)
+    :ok = Demo.Tank.close_valve(Demo.World)
+    assert x(ship()) == 150
+    {b, _} = ready(@mounted_hello)
+    refute grant(b)["properties"]["tank-1"]["valve_actual_open"]
   end
 
   @tag :bindings

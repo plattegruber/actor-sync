@@ -33,12 +33,14 @@ defmodule Demo do
     Keyword.update!(opts, :types, &Map.put(&1, "fuel_tank", Demo.Tank.schema()))
   end
 
-  def ensure_tank(server) do
+  def ensure_tank(server, mode \\ :standalone) do
     entities = ActorSync.status(server).entities
 
-    if Map.has_key?(entities, "tank-1"),
-      do: :ok,
-      else: ActorSync.put(server, Demo.Tank.new(entities["ship"]["motion"]))
+    cond do
+      Map.has_key?(entities, "tank-1") -> :ok
+      mode == :mounted -> ActorSync.put(server, Demo.Tank.mounted("ship"))
+      true -> ActorSync.put(server, Demo.Tank.new(entities["ship"]["motion"]))
+    end
   end
 
   def load(path) do

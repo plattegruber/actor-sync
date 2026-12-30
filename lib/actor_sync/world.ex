@@ -56,6 +56,7 @@ defmodule ActorSync.World do
           lease: 5000,
           interest: fn _ -> true end,
           poses: false,
+          attached_fields: false,
           next_pose: 0,
           last_age: nil,
           coalesced: 0,
@@ -78,6 +79,10 @@ defmodule ActorSync.World do
       )
 
     for {id, e} <- d.entities do
+      if child?(e) and not valid_child?(d.entities, e) do
+        raise ArgumentError, "stored child #{id} has incompatible parent, group or motion"
+      end
+
       schema = s.types[e["type"]]
 
       unless schema && schema.version == e["schema"] && typed?(e["fields"], schema.fields) do
@@ -98,6 +103,19 @@ defmodule ActorSync.World do
     {:ok, recover(save(s, d), :restart)}
   end
 
+  defp child?(e), do: Map.has_key?(e, "parent_id")
+
+  defp valid_child?(entities, e) do
+    parent = entities[e["parent_id"]]
+
+    id?(e["parent_id"]) and parent != nil and not child?(parent) and
+      parent["group"] == e["group"] and not Map.has_key?(e, "motion") and
+      not Map.has_key?(e, "grounded")
+  end
+
+  defp advance(_s, %{"parent_id" => _} = child, _t, _reason), do: child
+  defp advance(s, body, t, reason), do: s.host.advance(body, t, reason)
+
   defp recover(s, reason) do
     if map_size(s.d.grants) == 0 do
       s
@@ -107,7 +125,7 @@ defmodule ActorSync.World do
       entities =
         Enum.reduce(s.d.grants, s.d.entities, fn {_, g}, acc ->
           Enum.reduce(g.ids, acc, fn id, a ->
-            Map.update!(a, id, &s.host.advance(&1, t, reason))
+            Map.update!(a, id, &advance(s, &1, t, reason))
           end)
         end)
 
@@ -173,7 +191,7 @@ defmodule ActorSync.World do
   end
 
   defp current(s, e, t),
-    do: if(Map.has_key?(s.d.grants, e["group"]), do: e, else: s.host.advance(e, t, :read))
+    do: if(Map.has_key?(s.d.grants, e["group"]), do: e, else: advance(s, e, t, :read))
 
   defp visible(s, e), do: e != nil and (Map.has_key?(s.d.grants, e["group"]) or s.interest.(e))
 
@@ -184,6 +202,7 @@ defmodule ActorSync.World do
 
       bodies =
         for {id, e} <- s.d.entities,
+            not child?(e),
             is_nil(s.d.grants[e["group"]]),
             visible(s, e),
             do: {id, current(s, e, t)["motion"]}
@@ -231,7 +250,14 @@ defmodule ActorSync.World do
 
     owners =
       Map.new(entities, fn {id, e} ->
-        {id, if(s.d.grants[e["group"]], do: :physics, else: :host)}
+        owner =
+          cond do
+            child?(e) -> :attached
+            s.d.grants[e["group"]] -> :physics
+            true -> :host
+          end
+
+        {id, owner}
       end)
 
     {:reply,
@@ -282,6 +308,11 @@ defmodule ActorSync.World do
             :field_bindings_required
           )
 
+          check(
+            m["attached_fields"] === 1 or not Enum.any?(s.d.entities, fn {_, e} -> child?(e) end),
+            :attached_fields_required
+          )
+
           check(s.peer == nil and map_size(s.d.grants) == 0, :busy)
           Process.monitor(pid)
 
@@ -292,6 +323,7 @@ defmodule ActorSync.World do
               until: mono(s) + s.lease,
               connections: s.connections + 1,
               poses: m["poses"] == true,
+              attached_fields: m["attached_fields"] === 1,
               next_pose: mono(s)
           }
 
@@ -350,13 +382,38 @@ defmodule ActorSync.World do
     if fields === e["fields"], do: s, else: local(s, {:put, %{e | "fields" => fields}})
   end
 
+  defp local(s, {:reparent, id, parent_id}) do
+    child = s.d.entities[id]
+    check(child != nil and child?(child), :entity)
+    local(s, {:put, child |> Map.delete("group") |> Map.put("parent_id", parent_id)})
+  end
+
   defp local(s, {:put, e}) do
     id = e["entity_id"]
     type = s.types[e["type"]]
     old = s.d.entities[id]
-    check(id?(id) and id?(e["group"]) and type != nil and is_nil(s.d.deleted[id]), :entity)
-    check(typed?(e["fields"], type.fields) and valid?(e["motion"]), :values)
-    check(old == nil or (old["group"] == e["group"] and old["type"] == e["type"]), :identity)
+    check(id?(id) and type != nil and is_nil(s.d.deleted[id]), :entity)
+    check(old == nil or (old["type"] == e["type"] and child?(old) == child?(e)), :identity)
+    check(typed?(e["fields"], type.fields), :values)
+
+    e =
+      if child?(e) do
+        check(s.peer == nil or s.attached_fields, :attached_fields_required)
+        child = Map.put_new(e, "group", s.d.entities[e["parent_id"]]["group"])
+        check(valid_child?(s.d.entities, child), :invalid_parent)
+
+        if old && old["parent_id"] != child["parent_id"] do
+          check(is_nil(s.d.grants[old["group"]]) and is_nil(s.d.grants[child["group"]]), :busy)
+        end
+
+        child
+      else
+        check(id?(e["group"]), :entity)
+        check(valid?(e["motion"]), :values)
+        check(old == nil or old["group"] == e["group"], :identity)
+        e
+      end
+
     check(old != nil or is_nil(s.d.grants[e["group"]]), :busy)
 
     if old do
@@ -366,7 +423,7 @@ defmodule ActorSync.World do
 
     check(is_nil(s.d.grants[e["group"]]) or e["grounded"] != true, :handoff_required)
 
-    if old && !s.d.grants[e["group"]] do
+    if old && !child?(e) && !s.d.grants[e["group"]] do
       check(e["motion"]["at"] >= old["motion"]["at"], :stale_motion)
     end
 
@@ -376,7 +433,7 @@ defmodule ActorSync.World do
     e =
       Map.merge(e, %{"schema" => type.version, "binding" => to_string(type.binding), "rev" => r})
 
-    e = if s.d.grants[e["group"]], do: Map.put(e, "motion", old["motion"]), else: e
+    e = if !child?(e) && s.d.grants[e["group"]], do: Map.put(e, "motion", old["motion"]), else: e
     a = save(s, %{s.d | rev: r, entities: Map.put(s.d.entities, id, e)})
 
     cond do
@@ -391,6 +448,7 @@ defmodule ActorSync.World do
   defp local(s, {:delete, id}) do
     e = s.d.entities[id]
     check(e != nil and is_nil(s.d.grants[e["group"]]), :missing_or_busy)
+    check(not Enum.any?(s.d.entities, fn {_, row} -> row["parent_id"] == id end), :has_children)
     r = s.d.rev + 1
 
     a =
@@ -462,12 +520,13 @@ defmodule ActorSync.World do
     # A just-released pose may lead the server by the permitted clock skew.
     # Regrant every body at the latest common boundary, never before it.
     now = now(s)
-    t = Enum.reduce(group_rows, now, fn {_, e}, at -> max(at, e["motion"]["at"]) end)
+    body_rows = Enum.reject(group_rows, fn {_, e} -> child?(e) end)
+    t = Enum.reduce(body_rows, now, fn {_, e}, at -> max(at, e["motion"]["at"]) end)
     check(t <= now + 250, :clock_skew)
     members = Map.new(group_rows, fn {id, e} -> {id, current(s, e, t)} end)
 
     check(
-      map_size(members) > 0 and
+      body_rows != [] and
         Enum.all?(members, fn {_, e} -> visible(s, e) and e["grounded"] != true end),
       :unavailable
     )
@@ -476,6 +535,7 @@ defmodule ActorSync.World do
 
     grant = %{
       ids: Map.keys(members),
+      body_ids: Enum.map(body_rows, &elem(&1, 0)),
       token: token,
       seq: 0,
       at: t,
@@ -483,7 +543,7 @@ defmodule ActorSync.World do
       sample_due: mono(s) + s.lease
     }
 
-    bodies = Map.new(members, fn {id, e} -> {id, e["motion"]} end)
+    bodies = Map.new(grant.body_ids, fn id -> {id, members[id]["motion"]} end)
 
     packet = %{
       "ref" => m["id"],
@@ -532,8 +592,8 @@ defmodule ActorSync.World do
       b = m["bodies"]
 
       check(
-        is_map(b) and map_size(b) == length(g.ids) and
-          Enum.all?(g.ids, fn id -> valid?(b[id]) and b[id]["at"] == m["at"] end),
+        is_map(b) and map_size(b) == length(g.body_ids) and
+          Enum.all?(g.body_ids, fn id -> valid?(b[id]) and b[id]["at"] == m["at"] end),
         :motion
       )
 
@@ -542,7 +602,7 @@ defmodule ActorSync.World do
 
       entities =
         Enum.reduce(g.ids, s.d.entities, fn id, acc ->
-          acc = put_in(acc, [id, "motion"], b[id])
+          acc = if Map.has_key?(b, id), do: put_in(acc, [id, "motion"], b[id]), else: acc
 
           case Map.fetch(properties, id) do
             :error -> acc

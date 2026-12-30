@@ -1,4 +1,4 @@
-"""Build a disposable project and verify three real standalone Unreal sessions."""
+"""Build a disposable project and verify standalone and attached Unreal sessions."""
 import argparse
 from contextlib import contextmanager
 import json
@@ -80,6 +80,11 @@ def game(command, folder, run):
                 text = log.read_text(errors="replace") if log.exists() else ""
                 assert "PROBE_DUPLICATE" not in text, log
                 assert "PROBE_LOCAL_OVERWRITE" not in text, log
+                assert "PROBE_BAD_MOUNT" not in text, log
+                if "-ProbeMounted" in command and not all(
+                        f"PROBE_MOUNT {phase}" in text for phase in ("moving_host", "granted")):
+                    time.sleep(.25)
+                    continue
                 # Ignore old observations after the host restart. Keep
                 # checking the entire log for invariant violations.
                 recent = text[start:]
@@ -95,6 +100,43 @@ def game(command, folder, run):
         if game_process.poll() is None:
             game_process.kill()
         game_process.wait(timeout=30)
+
+
+def mounted_games(command, folder, port):
+    # Same compiled plugin, different game class and a separate durable world.
+    store = folder / "mounted"
+    store.mkdir()
+    host = Host(store, mounted=True)
+    host.port = port
+    command = [*command, "-ProbeMounted"]
+    with host:
+        with game(command, folder, 4) as observe:
+            initial = host.until(lambda s: s["sequence"] >= 3, 240)
+            assert initial["bodies"] == ["ship"] and sorted(initial["members"]) == ["ship", "tank-1"]
+            assert initial["tank_parent"] == "ship" and initial["valve_writer"] == "unreal"
+            observe("outbound", "80.00 0")
+            assert host.ask("open_valve") == {"requested": True}
+            opened = host.until(lambda s: s["tank"]["valve_actual_open"] and
+                                s["sequence"] >= initial["sequence"] + 30)
+            assert opened["session"] == initial["session"] and opened["rejections"] == 0
+            observe("outbound", "60.00 1")
+        offline = host.until(lambda s: not s["connected"])
+        assert offline["valve_writer"] == "elixir" and offline["tank"]["valve_actual_open"]
+        assert host.ask("fallback") == {"closed": True}
+        host.until(lambda s: s["owner"] == "host")
+        with game(command, folder, 5) as observe:
+            restored = host.until(lambda s: s["sequence"] >= 3, 240)
+            assert restored["session"] != initial["session"]
+            assert restored["count"] == 2 and restored["bodies"] == ["ship"]
+            assert restored["tank_parent"] == "ship" and restored["rejections"] == 0
+            assert restored["tank"] == {"fuel_liters": 45, "valve_requested_open": False,
+                                        "valve_actual_open": False}
+            observe("outbound", "45.00 0")
+            assert host.ask("open_valve") == {"requested": True}
+            reopened = host.until(lambda s: s["tank"]["valve_actual_open"])
+            assert reopened["session"] == restored["session"]
+            observe("outbound", "60.00 1")
+    return dict(initial=initial, opened=opened, offline=offline, restored=restored, reopened=reopened)
 
 
 def run(root):
@@ -177,8 +219,9 @@ def run(root):
             assert coupled["rejections"] == 1
         evidence = dict(first=first, cruise=cruise, last=last, recovered=recovered, second=second,
                         rebound=rebound, reopened=reopened, hidden=hidden, coupled=coupled)
-        (folder / "result.json").write_text(json.dumps(evidence, indent=2))
-    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, valve fallback, live host restart, re-entry and group visibility retry")
+    evidence["mounted"] = mounted_games(command, folder, host.port)
+    (folder / "result.json").write_text(json.dumps(evidence, indent=2))
+    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, valve fallback, live host restart, re-entry, group visibility retry and mounted child recovery")
 
 
 if __name__ == "__main__":

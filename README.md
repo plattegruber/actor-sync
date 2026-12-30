@@ -4,7 +4,9 @@ An Elixir authority service and an Unreal Engine plugin for persistent rigid bod
 
 **Prototype status** — Elixir 1.18.3 on OTP 27 was tested on Linux. Testers reported a successful Win64 UE 5.9.0 build and three headless sessions with the fixes for issues [#5](https://github.com/plattegruber/actor-sync/issues/5) and [#6](https://github.com/plattegruber/actor-sync/issues/6). UE 5.5 and rendered gameplay remain unverified. Use [the local Unreal runner](LOCAL-UNREAL.md) to build a disposable project and test your installed version. See [the test matrix](docs/checks.md), [protocol and design decision](docs/protocol.md) and [measurements](docs/benchmarks.md).
 
-**Breaking API change for [#7](https://github.com/plattegruber/actor-sync/issues/7)** — [Migrate to explicit bindings](docs/bindings-proposal.md). The game owns the vessel and tank classes. Every synchronized field requires a writer. The previous Win64 report predates this migration. Rebuild the game and plugin together.
+**Breaking API change for [#7](https://github.com/plattegruber/actor-sync/issues/7)** — [Migrate to explicit bindings](docs/bindings-proposal.md). The game owns the vessel and tank classes. Every synchronized field requires a writer. [Win64 UE 5.9 passed the standalone migration on 9f48754](https://github.com/plattegruber/actor-sync/issues/7#issuecomment-8209760571). Rebuild the game and plugin together.
+
+[Mounted children](docs/bindings-proposal.md#mounted-tanks) have separate IDs and fields and share a parent's grant. Only the parent sends motion. The example game chooses the attachment and offset. The mounted Unreal runs still need engine validation.
 
 ## Start the demo
 
@@ -24,7 +26,7 @@ mix run --no-halt examples/run.exs
 
 In another shell run `python3 examples/smoke.py` while Unreal is offline. This client takes the lease, sends a checkpoint, closes without a release, waits 5.3 s, reconnects, checks the single ship's position within 1 cm and attempts a stale write. A failed assertion or timeout exits nonzero. The C++ fixture check needs g++ and Python 3. It tests portable plugin math only.
 
-For the two-entity example, run `iex -S mix run examples/run.exs tank` on the game machine with the first server stopped. It uses a separate `demo.state.tank` store. The single-vessel smoke client only works with the default server.
+For the two-entity example, run `iex -S mix run examples/run.exs tank` on the game machine with the first server stopped. It uses a separate `demo.state.tank` store. For a mounted tank use `iex -S mix run examples/run.exs mounted` with the mounted Actor class. This mode uses `demo.state.mounted`. The single-vessel smoke client only works with the default server.
 
 For interactive development use `iex -S mix run examples/run.exs` instead of running a second server. Check `ActorSync.status(Demo.World)` twice a few seconds apart. The ship advances even when no peer is present. The demo stores trusted local Erlang terms in `demo.state`. Use the same working directory when restarting. For a fresh flight, stop the service and move the state file to a backup path. The local development key is public. Never forward this port over an unencrypted network.
 

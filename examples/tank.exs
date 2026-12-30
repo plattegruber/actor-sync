@@ -14,11 +14,18 @@ defmodule Demo.Tank do
   end
 
   def new(motion) do
+    Map.merge(initial(), %{
+      "group" => "valve-1",
+      "motion" => %{motion | "p" => [0, 20, 0], "v" => [0, 0, 0]}
+    })
+  end
+
+  def mounted(parent_id), do: Map.put(initial(), "parent_id", parent_id)
+
+  defp initial do
     %{
       "entity_id" => "tank-1",
       "type" => "fuel_tank",
-      "group" => "valve-1",
-      "motion" => %{motion | "p" => [0, 20, 0], "v" => [0, 0, 0]},
       "fields" => %{
         "fuel_liters" => 80.0,
         "valve_requested_open" => false,
