@@ -22,6 +22,14 @@ Motion uses Unreal left-handed +X forward +Y right +Z up, doubles. p in frame-re
 
 command(entity_id,name,args,deadline,expected) uses id as request key. receipt and result use ref. Timeout without completion means unknown, never automatically repeat. event(entity_id,name,args,at,token) uses stable id until committed. committed returns prior result on retry. Expired reports require reconciliation. error(reason,ref) is machine readable. No implicit permanent changes from physics or disconnects.
 
+## Simulation time across restarts
+
+The host saves `:simulation_clock` alongside the entities. It contains `:wall_ms`, `:simulation_ms` and `:rate`. Simulation time is the saved simulation instant plus the rounded product of elapsed wall milliseconds and rate. A same-rate restart reuses the origin, so downtime counts at that rate. A paused world stays paused. Monotonic lease deadlines remain independent and a restart fences all old grants.
+
+Opening the store with a different rate returns `rate_mismatch` before writing. To change rate deliberately pass `rate_change: :continue` with the new rate. The host evaluates the old mapping at startup and anchors the new mapping at that point. A subsequent 1× clock can therefore have an offset from UTC. Use `ActorSync.status(server).at` as the current simulation time for command deadlines.
+
+Older stores without this mapping initialize it once using the wall clock at first upgraded startup. Prior non-unit elapsed time cannot be reconstructed from a missing origin. If the old reference instants are known, include them in the application storage migration before opening the store. Preserve the complete host state on every save.
+
 ## Wire details
 
 All messages use the envelope above, including errors. The normative peer examples are in [the independent client](../examples/smoke.py) and [v1 fixture](../fixtures/v1.json). Sequence numbers start at 1. Session and grant tokens are random 144-bit base64url strings. Names and IDs compare exactly, with no normalization. Each endpoint is scoped to one world. A key authenticates that world's single physics role. The plugin accepts only the configured classes. Only registered typed arguments and full eight-key motion objects are valid writes. Finite vector entries must have absolute magnitude below 10^15 and quaternion squared length must differ from 1 by less than 10^-5.

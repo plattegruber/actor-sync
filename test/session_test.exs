@@ -713,6 +713,74 @@ defmodule SessionTest do
     assert read(c, "error")["reason"] == "not_ready"
   end
 
+  @tag :timeline
+  test "stored simulation time survives edits, downtime and restarts at 4x and pause", %{
+    opts: opts,
+    time: clock,
+    path: path
+  } do
+    initial = 1_800_000_000_000
+    original = put_in(ship(), ["motion", "at"], initial)
+    stop_supervised!(ActorSync)
+
+    for rate <- [4, 0] do
+      Agent.update(clock, fn _ -> initial end)
+      Demo.save(path, %{entities: %{"ship" => original}, damage: [], pending: []})
+      config = Keyword.put(opts, :rate, rate)
+      start_supervised!({ActorSync, config})
+      Agent.update(clock, &(&1 + 60_000))
+      :ok = ActorSync.put_fields(Demo.World, "ship", %{"mission" => "return"})
+      before = ship()
+      assert x(before) == 100 + rate * 600
+      assert before["motion"]["at"] == initial + rate * 60_000
+      assert ActorSync.status(Demo.World).at == before["motion"]["at"]
+      stop_supervised!(ActorSync)
+      start_supervised!({ActorSync, config})
+      assert ship() == before
+      stop_supervised!(ActorSync)
+      Agent.update(clock, &(&1 + 10_000))
+      start_supervised!({ActorSync, config})
+      assert x(ship()) == 100 + rate * 700
+      assert ship()["motion"]["at"] == initial + rate * 70_000
+      stop_supervised!(ActorSync)
+    end
+  end
+
+  @tag :timeline
+  @tag rate: 4
+  test "rate changes require explicit continuity and 1x preserves the offset", %{
+    opts: opts,
+    time: clock,
+    path: path
+  } do
+    Agent.update(clock, fn _ -> 1_000 end)
+    assert x(ship()) == 140
+    stop_supervised!(ActorSync)
+    before = File.read!(path)
+    paused = Keyword.put(opts, :rate, 0)
+    assert {:error, reason} = start_supervised({ActorSync, paused})
+    assert inspect(reason) =~ "rate_mismatch"
+    assert File.read!(path) == before
+
+    start_supervised!({ActorSync, Keyword.put(paused, :rate_change, :continue)})
+    Agent.update(clock, &(&1 + 50_000))
+    assert ship()["motion"]["at"] == 4_000
+    assert x(ship()) == 140
+    stop_supervised!(ActorSync)
+
+    normal = Keyword.merge(opts, rate: 1, rate_change: :continue)
+    start_supervised!({ActorSync, normal})
+    assert x(ship()) == 140
+    Agent.update(clock, &(&1 + 1_000))
+    assert x(ship()) == 150
+    {c, _} = ready()
+    assert grant(c)["at"] == 5_000
+    stop_supervised!(ActorSync)
+    start_supervised!({ActorSync, Keyword.delete(normal, :rate_change)})
+    assert ship()["motion"]["at"] == 5_000
+    assert x(ship()) == 150
+  end
+
   @tank_hello Map.merge(@hello, %{
                 "field_bindings" => 1,
                 "schemas" => %{"vessel" => 1, "fuel_tank" => 1}

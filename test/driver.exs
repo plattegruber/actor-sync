@@ -84,7 +84,7 @@ for line <- IO.stream(:stdio, :line) do
       Driver.reply(Driver.status(path))
 
     "capture" ->
-      deadline = System.system_time(:millisecond) + 10_000
+      deadline = ActorSync.status(Demo.World).at + 10_000
 
       :ok =
         ActorSync.command(

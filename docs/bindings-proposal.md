@@ -1,6 +1,6 @@
 # Explicit field bindings and ownership
 
-The migration for [#7](https://github.com/plattegruber/actor-sync/issues/7) changes both public APIs. The server and independent TCP peer exercise the flow below. Testers [verified the standalone C++ example](https://github.com/plattegruber/actor-sync/issues/7#issuecomment-8209760571) on UE 5.9. [Win64 testers verified mounted recovery on da40a91](https://github.com/plattegruber/actor-sync/issues/8#issuecomment-8210023400). The new two-child runner still needs engine validation.
+The migration for [#7](https://github.com/plattegruber/actor-sync/issues/7) changes both public APIs. The server and independent TCP peer exercise the flow below. Testers [verified the standalone C++ example](https://github.com/plattegruber/actor-sync/issues/7#issuecomment-8209760571) on UE 5.9. [Win64 testers verified mounted recovery on da40a91](https://github.com/plattegruber/actor-sync/issues/8#issuecomment-8210023400). [The two-child runner passed on 7f4d9fb](https://github.com/plattegruber/actor-sync/issues/8#issuecomment-8210310011).
 
 ## Upgrade from the vessel-specific API
 

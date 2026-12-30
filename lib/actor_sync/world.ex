@@ -4,8 +4,44 @@ defmodule ActorSync.World do
   alias ActorSync.{Fields, Listener}
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: opts[:name])
   defp uid, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
-  defp now(%{rate: rate} = s) when rate == 1, do: s.clock.()
-  defp now(s), do: s.epoch + round((s.clock.() - s.epoch) * s.rate)
+  # Keep a fixed origin across restarts. Re-anchoring at every save would
+  # introduce rounding drift at fractional rates.
+  defp at(origin, wall_ms),
+    do: origin.simulation_ms + round((wall_ms - origin.wall_ms) * origin.rate)
+
+  defp now(s), do: at(s.d.simulation_clock, s.clock.())
+
+  defp simulation_clock(s, d) do
+    case Map.fetch(d, :simulation_clock) do
+      :error ->
+        wall = s.clock.()
+        {:ok, %{wall_ms: wall, simulation_ms: wall, rate: s.rate}}
+
+      {:ok, %{wall_ms: wall, simulation_ms: sim, rate: previous} = origin}
+      when is_integer(wall) and is_integer(sim) and is_number(previous) and previous >= 0 ->
+        cond do
+          previous == s.rate ->
+            {:ok, origin}
+
+          Map.get(s, :rate_change) == :continue ->
+            now_wall = s.clock.()
+            {:ok, %{wall_ms: now_wall, simulation_ms: at(origin, now_wall), rate: s.rate}}
+
+          true ->
+            {:error,
+             {:rate_mismatch,
+              [
+                stored: previous,
+                requested: s.rate,
+                hint: "set rate_change: :continue to change rate at startup"
+              ]}}
+        end
+
+      _ ->
+        {:error, :invalid_simulation_clock}
+    end
+  end
+
   defp mono(s), do: s.mono.()
   defp check(true, _), do: :ok
   defp check(_, reason), do: throw({:reject, reason})
@@ -28,10 +64,26 @@ defmodule ActorSync.World do
     # Reserve the endpoint before touching durable state. A duplicate launch
     # must never invalidate the live instance's grants during its startup.
     case ActorSync.Listener.listen(Keyword.fetch!(opts, :port)) do
-      {:ok, listener} -> load_world(Map.put(Map.new(opts), :listener, listener))
-      {:error, reason} -> {:stop, reason}
+      {:ok, listener} ->
+        Process.flag(:trap_exit, true)
+
+        case load_world(Map.put(Map.new(opts), :listener, listener)) do
+          {:stop, _} = error ->
+            :gen_tcp.close(listener)
+            error
+
+          started ->
+            started
+        end
+
+      {:error, reason} ->
+        {:stop, reason}
     end
   end
+
+  # Close synchronously on a planned restart so the replacement can bind
+  # the same endpoint as soon as the supervisor has stopped.
+  def terminate(_reason, s), do: :gen_tcp.close(s.listener)
 
   defp load_world(o) do
     o = Map.update!(o, :types, &Fields.prepare/1)
@@ -92,7 +144,6 @@ defmodule ActorSync.World do
 
     true = id?(s.world) and Map.get(d, :world, s.world) == s.world
     true = is_number(s.rate) and s.rate >= 0
-    s = Map.put(s, :epoch, s.clock.())
     d = Map.put(d, :world, s.world)
 
     true =
@@ -107,9 +158,16 @@ defmodule ActorSync.World do
        {:welcome_too_large,
         [bytes: bytes, limit: limit, hint: "reduce registered types or field names"]}}
     else
-      s = Map.put(s, :d, d)
-      Process.send_after(self(), :tick, 50)
-      {:ok, recover(save(s, d), :restart)}
+      case simulation_clock(s, d) do
+        {:ok, origin} ->
+          d = Map.put(d, :simulation_clock, origin)
+          s = Map.put(s, :d, d)
+          Process.send_after(self(), :tick, 50)
+          {:ok, recover(save(s, d), :restart)}
+
+        {:error, reason} ->
+          {:stop, reason}
+      end
     end
   end
 
@@ -295,6 +353,7 @@ defmodule ActorSync.World do
     {:reply,
      %{
        world: s.world,
+       at: t,
        session: s.session,
        version: 1,
        connected: s.peer != nil,
@@ -733,7 +792,12 @@ defmodule ActorSync.World do
               {if(a.d.rev == d.rev, do: save(a, d), else: a), r}
 
             {d, r} ->
-              check(d.entities === s.d.entities and d.grants === s.d.grants, :invalid_event)
+              check(
+                d.entities === s.d.entities and d.grants === s.d.grants and
+                  Map.get(d, :simulation_clock) === s.d.simulation_clock,
+                :invalid_event
+              )
+
               {save(s, put_in(d, [:reports, id], {signature, r})), r}
           end
       end

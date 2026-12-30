@@ -6,7 +6,7 @@ An Elixir authority service and an Unreal Engine plugin for persistent rigid bod
 
 **Breaking API change for [#7](https://github.com/plattegruber/actor-sync/issues/7)** — [Migrate to explicit bindings](docs/bindings-proposal.md). The game owns the vessel and tank classes. Every synchronized field requires a writer. [Win64 UE 5.9 passed the standalone migration on 9f48754](https://github.com/plattegruber/actor-sync/issues/7#issuecomment-8209760571). Rebuild the game and plugin together.
 
-[Mounted children](docs/bindings-proposal.md#mounted-tanks) have separate IDs and fields and share a parent's grant. Only the parent sends motion. The example game chooses the attachment and offset. [Win64 testers verified mounted recovery on da40a91](https://github.com/plattegruber/actor-sync/issues/8#issuecomment-8210023400). The new two-child runner still needs engine validation.
+[Mounted children](docs/bindings-proposal.md#mounted-tanks) have separate IDs and fields and share a parent's grant. Only the parent sends motion. The example game chooses the attachment and offset. [Win64 testers verified mounted recovery on da40a91](https://github.com/plattegruber/actor-sync/issues/8#issuecomment-8210023400). [The two-child runner passed on 7f4d9fb](https://github.com/plattegruber/actor-sync/issues/8#issuecomment-8210310011).
 
 ## Start the demo
 
@@ -21,6 +21,7 @@ bash test/space.sh
 python3 test/test_engine_driver.py
 python3 test/faults.py
 python3 test/tank.py
+python3 test/latency.py
 mix run --no-halt examples/run.exs
 ```
 
@@ -50,7 +51,8 @@ Use `{:actor_sync, path: "../actor-sync"}` as a Mix dependency. Start `{ActorSyn
 | host, store, types | Adapter module, its storage argument and a map of type keys to version, binding, fields, commands and events |
 | interest | Pure entity predicate, defaults to all. Publish updated entities when membership changes. A live group stays pinned until handoff. |
 | interval, heartbeat, lease | 100, 1000 and 5000 ms. Choose a lease at least three heartbeat intervals long and longer than the checkpoint interval. Each group needs fresh samples throughout its lease. |
-| clock, mono, rate | Supply unscaled millisecond clocks. The nonnegative multiplier scales elapsed simulation time from world startup, preserving the initial epoch. Monotonic lease time stays unscaled. A non-unit rate blocks grants. Use controlled clocks only for tests. |
+| clock, mono, rate | Supply unscaled millisecond clocks. The stored wall and simulation clock origins preserve elapsed time across restarts, including downtime. Monotonic lease time stays unscaled. A non-unit rate blocks grants. Use controlled clocks only for tests. |
+| rate_change | A rate mismatch stops startup. To change speed without jumping, set `rate_change: :continue` on the transition. The old rate applies until the restart instant. |
 | observe | Fast function receiving :fallback, :sample_age or :reject and a value. Send to a separate metrics process for expensive work. |
 
 The full type registry must fit the 65,536-byte welcome line. Startup returns `welcome_too_large` with the worst-case size and limit if it cannot fit. Shorten field names or reduce the registered catalog.
@@ -62,7 +64,7 @@ Use IEx to publish a mission or issue a command. The C++ vessel handles `begin_c
 ```elixir
 ship = ActorSync.status(Demo.World).entities["ship"]
 ActorSync.put(Demo.World, put_in(ship, ["fields", "mission"], "tow"))
-deadline = System.system_time(:millisecond) + 10_000
+deadline = ActorSync.status(Demo.World).at + 10_000
 ActorSync.command(Demo.World, "capture-1", "ship", "begin_capture",
   %{"target_id" => "payload"}, deadline)
 flush()
