@@ -4,6 +4,8 @@ An Elixir authority service and an Unreal Engine plugin for persistent rigid bod
 
 **Prototype status** — Elixir 1.18.3 on OTP 27 was tested on Linux. Testers reported a successful Win64 UE 5.9.0 build and three headless sessions with the fixes for issues [#5](https://github.com/plattegruber/actor-sync/issues/5) and [#6](https://github.com/plattegruber/actor-sync/issues/6). UE 5.5 and rendered gameplay remain unverified. Use [the local Unreal runner](LOCAL-UNREAL.md) to build a disposable project and test your installed version. See [the test matrix](docs/checks.md), [protocol and design decision](docs/protocol.md) and [measurements](docs/benchmarks.md).
 
+[Review the proposed fuel-tank bindings](docs/bindings-proposal.md) for issue #7. The examples describe a future API. Use the quickstart below for the current implementation.
+
 ## Start the demo
 
 In this cloud instance use the existing checkout and run the first two commands in each shell. On a local machine with Elixir 1.18 and OTP 27 installed, start in the repository root and skip those two commands.
