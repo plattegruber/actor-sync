@@ -19,6 +19,13 @@ defmodule ActorSync do
     )
   end
 
+  @doc """
+  Atomically update named properties by ID. Delegated properties are writable
+  by the host after confirmed disconnect, release, or expiration. A mixed
+  update containing an unauthorized field fails in full.
+  """
+  def put_fields(server, id, patch), do: GenServer.call(server, {:put_fields, id, patch})
+
   def put(server, entity), do: GenServer.call(server, {:put, entity})
   def delete(server, id), do: GenServer.call(server, {:delete, id})
   def status(server), do: GenServer.call(server, :status)

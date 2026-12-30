@@ -23,6 +23,22 @@ public:
     UPROPERTY(Config, EditAnywhere, Category="Bindings") TMap<FString,int32> Versions;
 };
 
+UENUM(BlueprintType)
+enum class EActorSyncWriter : uint8 { Unset, Elixir, UnrealWhileGranted };
+
+USTRUCT(BlueprintType)
+struct ACTORSYNC_API FActorSyncBinding
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Sync") FString Field;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Sync") FName Property;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Sync") EActorSyncWriter Writer = EActorSyncWriter::Unset;
+
+    FActorSyncBinding() = default;
+    FActorSyncBinding(const FString& Key, FName Target, EActorSyncWriter Authority)
+        : Field(Key), Property(Target), Writer(Authority) {}
+};
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FSyncCommand, FString, RequestId, FString, Name, FString, TargetId);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FSyncNotice, FString, Detail);
 
@@ -34,6 +50,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync", meta=(ExposeOnSpawn=true)) FString PersistentId;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync") FString TypeKey = TEXT("vessel");
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync") bool RequestPhysics = true;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Sync") TArray<FActorSyncBinding> Bindings;
     UPROPERTY(BlueprintReadOnly, Category="Sync") bool Bound = false;
     UPROPERTY(BlueprintReadOnly, Category="Sync") bool PhysicsOwner = false;
     UPROPERTY(BlueprintReadOnly, Category="Sync") FString Callsign;
@@ -102,6 +119,7 @@ private:
     TMap<FString,Weak> Placed;
     TSet<TWeakObjectPtr<AActor>> Spawned;
     TMap<FString,Json> Entities, Staged, Outbox;
+    Json Contracts;
     TMap<FString,FSyncLease> Leases;
     TMap<FString,FString> Requested;
     TSet<FString> Paused;

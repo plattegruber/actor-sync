@@ -4,7 +4,7 @@ An Elixir authority service and an Unreal Engine plugin for persistent rigid bod
 
 **Prototype status** — Elixir 1.18.3 on OTP 27 was tested on Linux. Testers reported a successful Win64 UE 5.9.0 build and three headless sessions with the fixes for issues [#5](https://github.com/plattegruber/actor-sync/issues/5) and [#6](https://github.com/plattegruber/actor-sync/issues/6). UE 5.5 and rendered gameplay remain unverified. Use [the local Unreal runner](LOCAL-UNREAL.md) to build a disposable project and test your installed version. See [the test matrix](docs/checks.md), [protocol and design decision](docs/protocol.md) and [measurements](docs/benchmarks.md).
 
-[Review the proposed fuel-tank bindings](docs/bindings-proposal.md) for issue #7. The examples describe a future API. Use the quickstart below for the current implementation.
+[Review the proposed fuel-tank bindings](docs/bindings-proposal.md) for issue #7. The experimental tank example shows how Elixir takes over properties after Unreal disconnects. The vessel API remains available.
 
 ## Start the demo
 
@@ -18,6 +18,7 @@ mix test
 bash test/space.sh
 python3 test/test_engine_driver.py
 python3 test/faults.py
+python3 test/tank.py
 mix run --no-halt examples/run.exs
 ```
 
@@ -48,7 +49,7 @@ Use `{:actor_sync, path: "../actor-sync"}` as a Mix dependency. Start `{ActorSyn
 | clock, mono, rate | Supply unscaled millisecond clocks. The nonnegative multiplier scales elapsed simulation time from world startup, preserving the initial epoch. Monotonic lease time stays unscaled. A non-unit rate blocks grants. Use controlled clocks only for tests. |
 | observe | Fast function receiving :fallback, :sample_age or :reject and a value. Send to a separate metrics process for expensive work. |
 
-Types support :string, :entity_id, :boolean and :integer arguments. The two binding policies are :placed_only and :spawn_if_missing. The host adapter loads a map containing :entities keyed by persistent ID, stores the complete updated map atomically and advances an entity to a requested time for :read, :expired or :restart. Advance is pure, so repeated reads do not double-apply elapsed motion. Implement policy for interrupted actions in the host. Report returns a new state and a result string in :live or :reconcile mode. Treat the effect and its key as a single transaction. Optional create/2 approves a new entity or returns :deny. Never run external side effects inside these pure callbacks.
+Types support :string, :entity_id, :boolean, :integer and :double. New field schemas use explicit `{wire_name, type, writer}` triples. With `:unreal_while_granted`, Elixir can write whenever the runtime is disconnected or has no live grant. Use `ActorSync.put_fields(server, id, patch)` to edit properties without resending motion. See the [tank example](examples/tank.exs). The two binding policies are :placed_only and :spawn_if_missing. The host adapter loads a map containing :entities keyed by persistent ID, stores the complete updated map atomically and advances an entity to a requested time for :read, :expired or :restart. Advance is pure, so repeated reads do not double-apply elapsed motion. Implement policy for interrupted actions in the host. Report returns a new state and a result string in :live or :reconcile mode. Treat the effect and its key as a single transaction. Optional create/2 approves a new entity or returns :deny. Never run external side effects inside these pure callbacks.
 
 Use IEx to publish a mission or issue a command. Bind **On Command** before testing the command. In the Blueprint handler, call **Complete** with the same request ID and the outcome. Call **Cable Snapped** with a cable ID for a consequential event. An empty return indicates a local failure. On Status on the world subsystem carries errors and committed results.
 
@@ -75,6 +76,6 @@ Data-backed and registered processes publish through the same put API. A replace
 ## Current limits
 
 - The demo models constant linear velocity and grounded or sleeping bodies in world frame 0. It does not model tow constraints, angular integration or a general mission engine. The sample host approves Cargo Arrived for shipment-1 only from ship on its outbound mission after an accepted checkpoint under the current grant reaches X ≥ 150 m. The host records at most one delivery for that shipment, even across event IDs. Late reports enter manual reconciliation. No gameplay completion is inferred on fallback.
-- Plugin Blueprint payloads implement the vessel example. Other schemas need explicit client field and handler mappings. Unavailable classes stay pending. There is no read-only observer role.
+- The plugin supports explicit Actor property bindings. The legacy vessel component fields and command and event wrappers remain during API review. Unavailable classes stay pending. There is no read-only observer role.
 - Active grants require full-group checkpoints fitting one line. The server allows 16 connections and 500 incoming messages per second per connection. Large numbers of independent groups require further batching. The demo synchronously replaces the whole state file on each mutation. Use transactional host storage for production and define retention for deduplication records.
 - The outbox uses local files, synchronous disk writes and a single active sender. Network waits and JSON parsing run on a worker. Asset loading and object creation still run on the game thread. Long stalls, level streaming and real physics need validation in the engine.

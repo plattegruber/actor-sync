@@ -1,5 +1,6 @@
 #include "CoreMinimal.h"
 #include "ActorSync.h"
+#include "FuelTank.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Modules/ModuleManager.h"
@@ -17,6 +18,17 @@ class FProbeModule : public FDefaultGameModuleImpl
     {
         if (!World || !World->IsGameWorld() || FPlatformTime::Seconds() < Next) return;
         Next = FPlatformTime::Seconds() + .2;
+        int32 TankCount = 0;
+        for (TActorIterator<AFuelTank> It(World); It; ++It)
+        {
+            if (++TankCount > 1) UE_LOG(LogTemp, Error, TEXT("PROBE_DUPLICATE tank"));
+            if (!It->Sync->Bound || !It->Sync->PhysicsOwner) continue;
+            if (It->fuel_liters != -1.) UE_LOG(LogTemp, Error, TEXT("PROBE_LOCAL_OVERWRITE"));
+            // The test actuator opens on request. A false request alone does
+            // not reset it, so the restart check depends on the host baseline.
+            if (It->WantsValveOpen) It->IsValveOpen = true;
+            UE_LOG(LogTemp, Display, TEXT("PROBE_TANK %.2f %d"), It->FuelRemaining, It->IsValveOpen ? 1 : 0);
+        }
         int32 Count = 0;
         UActorSyncComponent* Sync = nullptr;
         double X = 0.;
@@ -46,6 +58,9 @@ class FProbeModule : public FDefaultGameModuleImpl
 public:
     virtual void StartupModule() override
     {
+        auto* Settings = GetMutableDefault<UActorSyncSettings>();
+        Settings->Classes.Add(TEXT("fuel_tank"), TSoftClassPtr<AActor>(AFuelTank::StaticClass()));
+        Settings->Versions.Add(TEXT("fuel_tank"), 1);
         Handle = FWorldDelegates::OnWorldPostActorTick.AddRaw(this,&FProbeModule::Observe);
     }
     virtual void ShutdownModule() override

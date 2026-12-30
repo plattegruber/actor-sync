@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Host:
-    def __init__(self, folder):
+    def __init__(self, folder, tank=False):
+        self.tank = tank
         self.path = Path(folder) / "world.state"
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -25,7 +26,8 @@ class Host:
         if not mix:
             raise RuntimeError("Add Elixir 1.18 and OTP 27 to PATH first.")
         self.process = subprocess.Popen(
-            [mix, "run", "test/driver.exs", str(self.path), str(self.port)],
+            [mix, "run", "test/driver.exs", str(self.path), str(self.port),
+             *(["tank"] if self.tank else [])],
             cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True, encoding="utf8", errors="replace",
         )

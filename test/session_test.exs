@@ -61,9 +61,9 @@ defmodule SessionTest do
     :ok = :gen_tcp.send(s, [JSON.encode!(Map.merge(base, data)), "\n"])
   end
 
-  defp ready do
+  defp ready(hello \\ @hello) do
     c = connect()
-    send_msg(c, "hello", @hello)
+    send_msg(c, "hello", hello)
     w = read(c, "welcome")
     a = {elem(c, 0), w["session"]}
     read(a, "begin")
@@ -711,5 +711,134 @@ defmodule SessionTest do
     sync(c)
     send_msg(c, "acquire", %{"group" => "flight", "rev" => 0})
     assert read(c, "error")["reason"] == "not_ready"
+  end
+
+  @tank_hello Map.merge(@hello, %{
+                "field_bindings" => 1,
+                "schemas" => %{"vessel" => 1, "fuel_tank" => 1}
+              })
+  defp add_tank(opts) do
+    stop_supervised!(ActorSync)
+    opts = Keyword.update!(opts, :types, &Map.put(&1, "fuel_tank", Demo.Tank.schema()))
+    start_supervised!({ActorSync, opts})
+    :ok = ActorSync.put(Demo.World, Demo.Tank.new(@fixture["motion"]))
+    opts
+  end
+
+  defp acquire_tank(c) do
+    send_msg(c, "acquire", %{"group" => "valve-1", "rev" => ActorSync.status(Demo.World).rev})
+    read(c, "grant")
+  end
+
+  defp valve_sample(g, seq, value) do
+    Map.put(sample(g, seq), "properties", %{"tank-1" => %{"valve_actual_open" => value}})
+  end
+
+  @tag :bindings
+  test "Elixir edits a delegated valve immediately on disconnect, before motion fallback", %{
+    opts: opts,
+    time: t,
+    path: path
+  } do
+    add_tank(opts)
+    {a, _} = ready(@tank_hello)
+    g = acquire_tank(a)
+    assert g["properties"]["tank-1"]["valve_actual_open"] == false
+    assert ActorSync.status(Demo.World).field_owners["tank-1"]["valve_actual_open"] == :unreal
+    send_msg(a, "sample", valve_sample(g, 1, true))
+    sync(a)
+    assert Demo.load(path).entities["tank-1"]["fields"]["valve_actual_open"]
+    assert {:error, :field_authority} = Demo.Tank.close_valve(Demo.World)
+
+    assert {:error, :field_authority} =
+             ActorSync.put_fields(Demo.World, "tank-1", %{
+               "fuel_liters" => 0,
+               "valve_actual_open" => false
+             })
+
+    assert :ok = ActorSync.put_fields(Demo.World, "tank-1", %{"fuel_liters" => 60.0})
+    assert read(a, "put")["entity"]["fields"]["fuel_liters"] == 60
+    peer = :sys.get_state(Demo.World).peer
+    ref = Process.monitor(peer)
+    :gen_tcp.close(elem(a, 0))
+    assert_receive {:DOWN, ^ref, :process, ^peer, _}, 1000
+    for _ <- 1..100, ActorSync.status(Demo.World).connected, do: Process.sleep(1)
+    state = ActorSync.status(Demo.World)
+    assert state.owners["tank-1"] == :physics
+    assert state.field_owners["tank-1"]["valve_actual_open"] == :elixir
+    :ok = Demo.Tank.close_valve(Demo.World)
+    :ok = ActorSync.put_fields(Demo.World, "tank-1", %{"fuel_liters" => 45.0})
+    assert Demo.load(path).entities["tank-1"]["fields"]["valve_actual_open"] == false
+    Agent.update(t, fn _ -> 6000 end)
+    {b, rows} = ready(@tank_hello)
+    assert [tank] = Enum.filter(rows, &(&1["entity_id"] == "tank-1"))
+
+    assert tank["fields"] == %{
+             "fuel_liters" => 45.0,
+             "valve_actual_open" => false,
+             "valve_requested_open" => false
+           }
+
+    next = acquire_tank(b)
+    assert next["properties"]["tank-1"]["valve_actual_open"] == false
+    send_msg(b, "sample", valve_sample(g, 500, true))
+    assert read(b, "error")["reason"] == "invalid_grant"
+    assert ActorSync.status(Demo.World).entities["tank-1"]["fields"]["valve_actual_open"] == false
+    send_msg(b, "release", valve_sample(next, 1, true))
+    read(b, "released")
+    assert :ok = Demo.Tank.close_valve(Demo.World)
+    assert read(b, "put")["entity"]["fields"]["valve_actual_open"] == false
+  end
+
+  @tag :bindings
+  test "a silent partition, restart and malformed valve writes preserve authority", %{
+    opts: opts,
+    time: t
+  } do
+    opts = add_tank(opts)
+    c = connect()
+    send_msg(c, "hello", Map.delete(@tank_hello, "field_bindings"))
+    assert read(c, "error")["reason"] == "field_bindings_required"
+    {a, _} = ready(@tank_hello)
+    g = acquire_tank(a)
+
+    for patch <- [
+          %{"fuel_liters" => 1, "valve_actual_open" => true},
+          %{"valve_actual_open" => "yes"},
+          %{}
+        ] do
+      send_msg(a, "sample", Map.put(sample(g, 1), "properties", %{"tank-1" => patch}))
+      assert read(a, "error")["reason"] == "invalid_properties"
+    end
+
+    assert ActorSync.status(Demo.World).entities["tank-1"]["fields"]["fuel_liters"] == 80
+    send_msg(a, "sample", valve_sample(g, 1, true))
+    sync(a)
+    tank = ActorSync.status(Demo.World).entities["tank-1"]
+
+    assert {:error, :field_authority} =
+             ActorSync.put(Demo.World, put_in(tank, ["fields", "valve_actual_open"], false))
+
+    Agent.update(t, fn _ -> 4999 end)
+    assert {:error, :field_authority} = Demo.Tank.close_valve(Demo.World)
+    Agent.update(t, fn _ -> 5000 end)
+    :ok = Demo.Tank.close_valve(Demo.World)
+    stop_supervised!(ActorSync)
+    start_supervised!({ActorSync, opts})
+    {b, _} = ready(@tank_hello)
+    assert acquire_tank(b)["properties"]["tank-1"]["valve_actual_open"] == false
+  end
+
+  @tag :bindings
+  test "explicit schema validation names bad declarations" do
+    for bad <- [
+          [{"valve", :boolean}],
+          [{"valve", :boolean, nil}],
+          [{"valve", :boolean, :elixir}, {"valve", :boolean, :unreal_while_granted}]
+        ] do
+      assert_raise ArgumentError, ~r/fuel_tank.*valve/, fn ->
+        ActorSync.Fields.prepare(%{"fuel_tank" => %{fields: bad}})
+      end
+    end
   end
 end

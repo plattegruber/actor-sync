@@ -1,6 +1,7 @@
 defmodule ActorSync.World do
   use GenServer
   import ActorSync.Motion
+  alias ActorSync.Fields
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: opts[:name])
   defp uid, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
   defp now(%{rate: rate} = s) when rate == 1, do: s.clock.()
@@ -33,6 +34,8 @@ defmodule ActorSync.World do
   end
 
   defp load_world(o) do
+    o = Map.update!(o, :types, &Fields.prepare/1)
+
     d =
       Map.merge(
         %{
@@ -73,6 +76,14 @@ defmodule ActorSync.World do
         },
         o
       )
+
+    for {id, e} <- d.entities do
+      schema = s.types[e["type"]]
+
+      unless schema && schema.version == e["schema"] && typed?(e["fields"], schema.fields) do
+        raise ArgumentError, "stored entity #{id} has incompatible fields for #{e["type"]}"
+      end
+    end
 
     true = id?(s.world) and Map.get(d, :world, s.world) == s.world
     true = is_number(s.rate) and s.rate >= 0
@@ -233,6 +244,7 @@ defmodule ActorSync.World do
        rev: s.d.rev,
        entities: entities,
        owners: owners,
+       field_owners: Map.new(entities, fn {id, e} -> {id, Fields.owners(s, e)} end),
        rejections: s.rejections,
        resyncs: s.resyncs,
        connections: s.connections,
@@ -264,6 +276,12 @@ defmodule ActorSync.World do
             :schema
           )
 
+          check(
+            m["field_bindings"] === 1 or
+              Enum.all?(s.types, fn {_, schema} -> map_size(schema.delegated) == 0 end),
+            :field_bindings_required
+          )
+
           check(s.peer == nil and map_size(s.d.grants) == 0, :busy)
           Process.monitor(pid)
 
@@ -284,6 +302,7 @@ defmodule ActorSync.World do
             "interval" => s.interval,
             "at" => now(s),
             "schemas" => versions(s),
+            "field_bindings" => Fields.manifest(s.types),
             "max_line" => 65536,
             "poses" => a.poses
           })
@@ -322,6 +341,15 @@ defmodule ActorSync.World do
     end
   end
 
+  defp local(s, {:put_fields, id, patch}) do
+    e = s.d.entities[id]
+    check(e != nil, :entity)
+    check(is_map(patch) and map_size(patch) > 0, :values)
+    check(Fields.allowed?(s, e, Map.keys(patch)), :field_authority)
+    fields = Map.merge(e["fields"], patch)
+    if fields === e["fields"], do: s, else: local(s, {:put, %{e | "fields" => fields}})
+  end
+
   defp local(s, {:put, e}) do
     id = e["entity_id"]
     type = s.types[e["type"]]
@@ -330,6 +358,12 @@ defmodule ActorSync.World do
     check(typed?(e["fields"], type.fields) and valid?(e["motion"]), :values)
     check(old == nil or (old["group"] == e["group"] and old["type"] == e["type"]), :identity)
     check(old != nil or is_nil(s.d.grants[e["group"]]), :busy)
+
+    if old do
+      changed = for {k, v} <- e["fields"], old["fields"][k] !== v, do: k
+      check(Fields.allowed?(s, old, changed), :field_authority)
+    end
+
     check(is_nil(s.d.grants[e["group"]]) or e["grounded"] != true, :handoff_required)
 
     if old && !s.d.grants[e["group"]] do
@@ -456,6 +490,7 @@ defmodule ActorSync.World do
       "group" => group,
       "token" => token,
       "at" => t,
+      "properties" => Fields.handoff(s.types, members),
       "bodies" => bodies
     }
 
@@ -478,7 +513,7 @@ defmodule ActorSync.World do
 
     previous = s.d.released[group]
     release_key = {m["token"], m["id"]}
-    signature = if kind == "release", do: fingerprint(m, ~w(bodies seq at))
+    signature = if kind == "release", do: fingerprint(m, ~w(bodies properties seq at))
 
     if kind == "release" and match?({^release_key, _}, previous) do
       check(previous == {release_key, signature}, :id_conflict)
@@ -502,8 +537,18 @@ defmodule ActorSync.World do
         :motion
       )
 
+      properties = Map.get(m, "properties", %{})
+      check(Fields.checkpoint?(s, g.ids, properties), :invalid_properties)
+
       entities =
-        Enum.reduce(g.ids, s.d.entities, fn id, acc -> put_in(acc, [id, "motion"], b[id]) end)
+        Enum.reduce(g.ids, s.d.entities, fn id, acc ->
+          acc = put_in(acc, [id, "motion"], b[id])
+
+          case Map.fetch(properties, id) do
+            :error -> acc
+            {:ok, patch} -> update_in(acc, [id, "fields"], &Map.merge(&1, patch))
+          end
+        end)
 
       s = %{s | last_age: now(s) - m["at"]}
       s.observe.(:sample_age, s.last_age)

@@ -69,15 +69,16 @@ def game(command, folder, run):
                                      "-ExecCmds=t.MaxFPS 60",
                                      "-forcelogflush", f"-abslog={log}"])
     try:
-        def observed(mission, timeout=30):
+        def observed(mission, tank, timeout=30):
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 if game_process.poll() is not None:
                     raise RuntimeError(f"Game exited. Inspect {log}")
                 text = log.read_text(errors="replace") if log.exists() else ""
                 assert "PROBE_DUPLICATE" not in text, log
+                assert "PROBE_LOCAL_OVERWRITE" not in text, log
                 xs = re.findall(r"PROBE_OWNER " + mission + r" ([-.0-9]+)", text)
-                if len(xs) >= 2 and float(xs[-1]) > float(xs[0]):
+                if len(xs) >= 2 and float(xs[-1]) > float(xs[0]) and f"PROBE_TANK {tank}" in text:
                     return float(xs[0])
                 time.sleep(.25)
             raise TimeoutError(f"No moving owner with mission {mission} in {log}")
@@ -92,7 +93,7 @@ def run(root):
     target, build, editor = paths(root, platform.system())
     folder = Path(tempfile.mkdtemp(prefix="ActorSync-"))
     print("Test project and evidence:", folder, flush=True)
-    host = Host(folder)
+    host = Host(folder, tank=True)
     file = project(folder, host.port)
     subprocess.run([str(build), "ProbeEditor", target, "Development",
                     f"-Project={file}", "-WaitMutex"], check=True)
@@ -106,16 +107,20 @@ def run(root):
     with host:
         with game(command, folder, 1) as observe:
             first = host.until(lambda s: s["sequence"] >= 3, 240)
-            observe("outbound")
+            observe("outbound", "80.00 0")
+            assert host.ask("open_valve") == {"requested": True}
+            host.until(lambda s: s["tank"]["valve_actual_open"] and s["tank_seq"] > 0)
+            observe("outbound", "60.00 1")
             delivered = host.until(lambda s: s["deliveries"] == ["shipment-1"], 45)
             assert delivered["reports"] == 1
             target = first["ship"]["motion"]["at"] + 3000
             cruise = host.until(lambda s: s["ship"]["motion"]["at"] >= target)
             print(f"Unreal flight speed: {verify_speed(first, cruise):.3f} m/s")
             host.ask("mission")
-            observe("return")
+            observe("return", "60.00 1")
         last = host.until(lambda s: not s["connected"])
-        assert last["owner"] == "physics"
+        assert last["owner"] == "physics" and last["tank"]["valve_actual_open"]
+        assert host.ask("fallback") == {"closed": True}
         motion = last["ship"]["motion"]
         assert abs(motion["v"][0] - 10) < .01
         recovered = host.until(lambda s: s["owner"] == "host")
@@ -124,9 +129,12 @@ def run(root):
         assert abs(pose["p"][0] - expected) <= .01
         with game(command, folder, 2) as observe:
             second = host.until(lambda s: s["sequence"] >= 3, 240)
-            assert observe("return") >= pose["p"][0] - .01
+            assert observe("return", "45.00 0") >= pose["p"][0] - .01
             assert second["session"] != first["session"]
-            assert second["count"] == 1 and second["deliveries"] == ["shipment-1"]
+            tank_state = host.until(lambda s: s["tank_seq"] >= 3)
+            assert tank_state["tank"] == {"fuel_liters": 45, "valve_requested_open": False,
+                                           "valve_actual_open": False}
+            assert second["count"] == 2 and second["deliveries"] == ["shipment-1"]
             assert second["reports"] == 1 and second["rejections"] == 0
         host.until(lambda s: not s["connected"] and s["owner"] == "host")
         assert host.ask("hide_tow") == {"hidden": True}
@@ -135,14 +143,14 @@ def run(root):
             assert hidden["owner"] == "host" and hidden["rejections"] == 1
             assert host.ask("reveal_tow") == {"revealed": True}
             coupled = host.until(lambda s: s["sequence"] >= 3)
-            observe("return")
+            observe("return", "45.00 0")
             assert coupled["session"] == hidden["session"]
             assert sorted(coupled["members"]) == ["ship", "tow"]
             assert coupled["rejections"] == 1
         evidence = dict(first=first, cruise=cruise, last=last, recovered=recovered, second=second,
                         hidden=hidden, coupled=coupled)
         (folder / "result.json").write_text(json.dumps(evidence, indent=2))
-    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, re-entry and group visibility retry")
+    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, valve fallback, re-entry and group visibility retry")
 
 
 if __name__ == "__main__":

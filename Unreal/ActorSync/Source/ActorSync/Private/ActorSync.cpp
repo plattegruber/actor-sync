@@ -1,4 +1,5 @@
 #include "ActorSync.h"
+#include "ActorSyncFields.h"
 #include "Link.h"
 #include "ActorSyncSpace.h"
 #include "Camera/CameraComponent.h"
@@ -207,6 +208,7 @@ void UActorSyncWorld::Disconnect()
     if (Link) Link->Stop=true;
     Link.Reset();
     Session.Empty();
+    Contracts.Reset();
     Cursor = FActorSyncCursor{};
     Targets.Empty();
     Members.Empty();
@@ -325,6 +327,14 @@ void UActorSyncWorld::Reconcile()
             continue;
         }
         if (C->Bound && C->Revision==E->GetNumberField(TEXT("rev")) && !Staging) continue;
+        FString Error;
+        if (!ActorSyncFields::Install(*C,Contracts,ActorSyncFields::Child(E,TEXT("fields")),false,Error))
+        {
+            Reject(Error);
+            if (C->Bound) Failed=true;
+            else if (Spawned.Remove(C->GetOwner())) C->GetOwner()->Destroy();
+            continue;
+        }
         Targets.Remove(Id);
         if (!C->PhysicsOwner && !Apply(C,E->GetObjectField(TEXT("motion")),false))
         {
@@ -392,6 +402,7 @@ void UActorSyncWorld::Checkpoint(const FString& Group, bool Final)
     if (!Lease || Lease->Final) return;
     auto M=ActorWire::Message(Final ? TEXT("release") : TEXT("sample"));
     auto Bodies=MakeShared<FJsonObject>();
+    auto Properties=MakeShared<FJsonObject>();
     const double At=FMath::Max(ServerTime(),Lease->LastAt);
     Lease->LastAt=At;
     const auto* GroupIds=Members.Find(Group);
@@ -401,9 +412,16 @@ void UActorSyncWorld::Checkpoint(const FString& Group, bool Final)
         auto* C=Bindings.FindRef(EntityId).Get();
         auto* Body=Root(C);
         if (!Body || !C->PhysicsOwner) { Failed=true; return; }
+        if (!ActorSyncFields::Capture(*C,*Properties))
+        {
+            Reject(TEXT("invalid properties for ")+EntityId);
+            Failed=true;
+            return;
+        }
         Bodies->SetObjectField(EntityId,Capture(Body,At));
         if (Final) PhysicsOff(C);
     }
+    if (Properties->Values.Num()) M->SetObjectField(TEXT("properties"),Properties);
     M->SetObjectField(TEXT("bodies"),Bodies);
     M->SetStringField(TEXT("group"),Group);
     M->SetStringField(TEXT("token"),Lease->Token);
@@ -488,6 +506,7 @@ void UActorSyncWorld::Handle(const Json& M)
     if (Kind==TEXT("welcome") && Session.IsEmpty() && !Sid.IsEmpty())
     {
         Session=Sid;
+        Contracts=ActorSyncFields::Child(M,TEXT("field_bindings"));
         Heartbeat=M->GetNumberField(TEXT("heartbeat"))/1000.;
         Interval=M->GetNumberField(TEXT("interval"))/1000.;
         LeaseSeconds=M->GetNumberField(TEXT("lease"))/1000.;
@@ -611,6 +630,14 @@ void UActorSyncWorld::Handle(const Json& M)
         {
             if (GroupFor(E.Key)!=Group) continue;
             auto* C=Bindings.FindRef(E.Key).Get();
+            FString Error;
+            const auto Values=ActorSyncFields::Child(ActorSyncFields::Child(M,TEXT("properties")),E.Key);
+            if (C && !ActorSyncFields::Install(*C,Contracts,Values,true,Error))
+            {
+                Reject(Error);
+                Failed=true;
+                return;
+            }
             if (!C || !C->RequestPhysics || !Apply(C,Bodies->GetObjectField(E.Key),true))
             {
                 Reject(TEXT("handoff failed ")+E.Key);
@@ -688,6 +715,7 @@ void UActorSyncWorld::Tick(float DeltaTime)
         auto Versions=MakeShared<FJsonObject>();
         Versions->SetNumberField(TEXT("vessel"),1);
         for (const auto& T:Settings->Versions) Versions->SetNumberField(T.Key,T.Value);
+        Hello->SetNumberField(TEXT("field_bindings"),1);
         Hello->SetBoolField(TEXT("poses"),true);
         Hello->SetObjectField(TEXT("schemas"),Versions);
         Hello->SetStringField(TEXT("role"),TEXT("physics"));

@@ -1,4 +1,5 @@
 Code.require_file("../examples/demo.exs", __DIR__)
+Code.require_file("../examples/tank.exs", __DIR__)
 
 # Fault injection stays in the test adapter. Neither the demo nor production
 # clients can trigger these barriers over the network.
@@ -33,6 +34,8 @@ defmodule Driver do
       connected: s.connected,
       owner: to_string(s.owners["ship"]),
       ship: s.entities["ship"],
+      tank: get_in(s.entities, ["tank-1", "fields"]),
+      tank_seq: get_in(d, [:grants, "valve-1", :seq]) || 0,
       count: map_size(s.entities),
       rejections: s.rejections,
       members: get_in(d, [:grants, "flight", :ids]) || [],
@@ -44,16 +47,26 @@ defmodule Driver do
   end
 end
 
-[path, port] = System.argv()
+[path, port | args] = System.argv()
+tank = args == ["tank"]
+types = Demo.options(path)[:types]
+types = if tank, do: Map.put(types, "fuel_tank", Demo.Tank.schema()), else: types
 
 {:ok, _} =
   ActorSync.start_link(
     Demo.options(path,
       port: String.to_integer(port),
       host: Driver,
+      types: types,
       interest: fn e -> e["fields"]["mission"] != "hidden" end
     )
   )
+
+entities = ActorSync.status(Demo.World).entities
+
+if tank and not Map.has_key?(entities, "tank-1") do
+  :ok = ActorSync.put(Demo.World, Demo.Tank.new(entities["ship"]["motion"]))
+end
 
 Driver.reply(%{listening: true})
 
@@ -61,6 +74,25 @@ for line <- IO.stream(:stdio, :line) do
   case String.trim(line) do
     "status" ->
       Driver.reply(Driver.status(path))
+
+    "open_valve" ->
+      :ok =
+        ActorSync.put_fields(Demo.World, "tank-1", %{
+          "fuel_liters" => 60.0,
+          "valve_requested_open" => true
+        })
+
+      Driver.reply(%{requested: true})
+
+    "fallback" ->
+      :ok =
+        ActorSync.put_fields(Demo.World, "tank-1", %{
+          "fuel_liters" => 45.0,
+          "valve_requested_open" => false,
+          "valve_actual_open" => false
+        })
+
+      Driver.reply(%{closed: true})
 
     "hide_tow" ->
       ship = ActorSync.status(Demo.World).entities["ship"]

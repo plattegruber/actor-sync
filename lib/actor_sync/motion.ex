@@ -31,6 +31,7 @@ defmodule ActorSync.Motion do
         :entity_id -> id?(values[k])
         :boolean -> is_boolean(values[k])
         :integer -> integer?(values[k])
+        :double -> is_number(values[k]) and abs(values[k]) <= 9_007_199_254_740_991
       end
     end)
   end
