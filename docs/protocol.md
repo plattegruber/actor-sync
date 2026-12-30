@@ -1,0 +1,55 @@
+# ADR 001 and Actor Sync wire v1
+
+Target Elixir 1.18 / OTP 27 and Unreal 5.5 desktop. Use one ordered stream per world. UTF-8 JSON lines fit OTP JSON and Unreal Json without a dependency or a custom WebSocket stack. TCP head-of-line blocking is a cost. Bound line size to 65536 bytes including LF, cap queued messages and reconnect on gaps. See benchmarks for sizing. Only explicit local development or the loopback ends of a mutually authenticated TLS tunnel may carry plaintext. Never expose the port publicly.
+
+Every object has v (1), kind, world, session (empty in hello), id (opaque message ID). Responses use ref for correlation. IDs are case sensitive strings, 1–128 bytes. Use integral JSON numbers in [0,2^53-1], UTC Unix milliseconds for simulation time (at), monotonic durations locally. Ignore extra envelope keys. Reject incompatible versions or required schemas. Add optional fields within v1, negotiate a new version for changed semantics or units.
+
+```
+disconnected -> hello -> welcome -> begin -> item* -> end -> ready
+                              ^            refresh <---- gap
+pending -> bound -> acquire -> grant -> sample* -> release -> released
+                                 |                     |
+                                 +--- lease expired -> host
+```
+
+hello carries key, role physics and schemas (type to integer). welcome assigns a fresh session and returns lease, heartbeat, interval (ms), at and schemas. One runtime only. begin/end bracket a complete replacement at rev. item carries entity. Stage until end. Subsequent put(entity) and delete(entity_id) advance world rev by exactly one per mutation. Ignore repeats, request refresh on gaps. Server serializes snapshot and subsequent mutations. Replace on reconnect. Entity includes entity_id, type, schema, binding, group, rev, fields and motion. Host selects the visible set. A process replacement republishes by stable ID. Camera visibility has no protocol meaning.
+
+acquire(group,rev) declares all members ready. grant(group,token,at,bodies) supplies state keyed by entity ID. sample/release include group, token, increasing seq, at and complete bodies. released confirms release. ping/pong renews the session. Each group must independently supply a valid checkpoint within every lease interval. Timeouts use monotonic time. Disconnect retains grants until expiry. Never retry old poses. On long stalls stop physics and reconnect. Use server time plus elapsed local time with half measured RTT correction, reject future samples beyond 250 ms. Lease safety must account for network delay.
+
+Motion uses Unreal left-handed +X forward +Y right +Z up, doubles. p in frame-relative meters, q unit quaternion [x,y,z,w], v frame-relative m/s, w world-axis rad/s relative to nonrotating frame, sleeping boolean, at ms, frame and origin revision. Demo accepts world/0 only. To rebase subtract the origin position and velocity before transmission, multiply p and v by 100 for Unreal. Snap on grants, teleports and large errors. Smooth only presentation.
+
+command(entity_id,name,args,deadline,expected) uses id as request key. receipt and result use ref. Timeout without completion means unknown, never automatically repeat. event(entity_id,name,args,at,token) uses stable id until committed. committed returns prior result on retry. Expired reports require reconciliation. error(reason,ref) is machine readable. No implicit permanent changes from physics or disconnects.
+
+## Wire details
+
+All messages use the envelope above, including errors. The normative peer examples are in [the independent client](../examples/smoke.py) and [v1 fixture](../fixtures/v1.json). Sequence numbers start at 1. Session and grant tokens are random 144-bit base64url strings. Names and IDs compare exactly, with no normalization. Each endpoint is scoped to one world. A key authenticates that world's single physics role. The plugin accepts only the configured classes and the built-in demo mapping. Only registered typed arguments and full eight-key motion objects are valid writes. Finite vector entries must have absolute magnitude below 10^15 and quaternion squared length must differ from 1 by less than 10^-5.
+
+| Kind | Fields beyond the envelope | Handling |
+|---|---|---|
+| hello | key, role, schemas, optional poses boolean | The server requires each configured type at its declared integer schema version. Other offered types are ignored. |
+| welcome | ref, lease, heartbeat, interval, at, schemas, max_line, poses | Establishes session. No implicit grant. |
+| begin / item / end | rev, count / entity / rev | One item per line. The receiver must reject duplicate IDs and incomplete snapshots. Discard partial stages. Echo the end id as ref in ready. |
+| ready / refresh | ref / none | Refresh replaces the set. Release active groups first, or reconnect. |
+| put / delete / leave / cursor | rev plus entity / entity_id / entity_id / nothing | Leave is reversible. Cursor advances past a hidden change. Deletion reserves the ID forever. |
+| poses | rev, bodies | Optional host-only visual samples in batches of 64, discard on revision mismatch. |
+| acquire / grant | group, rev / group, bodies, token, at, ref | The applied world revision must match the host. Group membership equals the keys of bodies. Only fully visible, ungrounded groups qualify. |
+| sample / release | group, token, seq, at, bodies | Each body's at equals envelope at. Sequence strictly increases, time never decreases. Reject samples at least a lease old or over 250 ms ahead. There is no sample acknowledgement. |
+| released | ref, group | Retry the exact release until acknowledged or session loss. Last successful release per group is cached. |
+| ping / pong | none / ref, at | Server extends session lease on ping. Accepted checkpoints renew the per-group deadline. One stalled group closes the whole session and returns every group to the host. |
+| create / created | type, args / ref, entity_id | Optional pure host approval. Same request ID yields the same assigned ID. |
+| command / receipt / result | entity_id, name, args, deadline, expected (nullable) / ref / ref, result | Result string includes application outcomes, rejected or expired. Session loss resolves pending calls to unknown and fences late replies. Unknown if no result in time. |
+| event / committed | entity_id, name, args, at, optional token / ref, result | Use a unique immutable event ID. Result strings in the sample are recorded or pending_review. |
+| error | reason, ref | Examples include authentication, world, schema, busy, baseline, not_ready, invalid_grant, stale, motion, invalid_event and unsupported. |
+
+While a grant is active the entire group remains visible. Lease renewal uses the server's monotonic receipt time. The client uses the send time of the last acknowledged heartbeat and stops at 80% of the lease, including on the first tick after a stall. It never transmits old session queues after reconnection. Reconnect delay starts at 250 ms, doubles to a 15 s base, and uses ±25% jitter. A late checkpoint from a prior session is rejected regardless of its sequence. A world restart drops all leases immediately and advances saved checkpoints once before accepting connections. Configured rates of 1× assume an honest live clock.
+
+The local outbox writes a temporary file then renames it under Saved/ActorSync before sending. It retries every two seconds across sessions until committed and retains rejected reports for manual review. A new event fails visibly at 128 pending files. An unrecorded event cannot be recovered. The host example persists the result and effect in one replacement file. It preserves identities, revisions, tombstones, command outcomes, grant checkpoints and event keys across process restarts. Connection queues, receipt notifications and waiters are volatile. The demo assumes a single writer and a trusted local directory, with no power-loss guarantee.
+
+Wire compatibility requires retaining the same ID, cursor, time and grant semantics in any future binary codec. Change schemas on both peers together. Drain leases and back up host data and pending reports before an incompatible upgrade. Migrate host storage explicitly before restarting. No automatic migration or version downgrade is provided.
+
+
+### Prototype upgrade
+
+Upgrade the pre-release peers together. The earlier prototype lacked begin.count and acquire.rev. This build requires both and rejects stale acquisition with stale_baseline. A release is idempotent only for the same token, ID, sequence, time and bodies. Event and creation retries must preserve the original payload including any original grant, regardless of session changes. Conflicting retries return id_conflict. Legacy event and creation records without a payload fingerprint cannot be verified and require reconciliation. Do not discard old ledgers to clear a conflict.
+
+Use a distinct store for each world and run exactly one service per store. Stored world IDs are checked at startup. Port reservation prevents a duplicate launch on the same address from rewriting live state. Deployments on different hosts or ports need their own storage fencing. The demo file adapter provides no distributed lock.

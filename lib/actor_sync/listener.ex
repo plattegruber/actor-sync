@@ -1,0 +1,95 @@
+defmodule ActorSync.Listener do
+  use GenServer
+
+  def start_link(args), do: GenServer.start_link(__MODULE__, args)
+
+  def listen(port),
+    do:
+      :gen_tcp.listen(port, [
+        :binary,
+        ip: {127, 0, 0, 1},
+        packet: :line,
+        buffer: 65536,
+        packet_size: 65536,
+        active: false,
+        reuseaddr: true,
+        nodelay: true,
+        send_timeout: 1000,
+        send_timeout_close: true
+      ])
+
+  def init({name, tasks}) do
+    listener = GenServer.call(name, :listener)
+    {:ok, {listener, name, tasks}, {:continue, :accept}}
+  end
+
+  def handle_continue(:accept, {listener, name, tasks}), do: accept(listener, name, tasks)
+
+  defp accept(listener, name, tasks) do
+    {:ok, socket} = :gen_tcp.accept(listener)
+
+    case Task.Supervisor.start_child(tasks, fn ->
+           receive do
+             :start -> loop(socket, name, System.monotonic_time(:millisecond), 0)
+           after
+             2000 -> :ok
+           end
+         end) do
+      {:ok, pid} ->
+        case :gen_tcp.controlling_process(socket, pid) do
+          :ok -> send(pid, :start)
+          _ -> :gen_tcp.close(socket)
+        end
+
+      _ ->
+        :gen_tcp.close(socket)
+    end
+
+    accept(listener, name, tasks)
+  end
+
+  defp loop(socket, name, start, count) do
+    :ok = :inet.setopts(socket, active: :once)
+
+    receive do
+      {:tcp, ^socket, line} ->
+        now = System.monotonic_time(:millisecond)
+        {start, count} = if now - start >= 1000, do: {now, 0}, else: {start, count}
+
+        with true <- count < 500,
+             {:ok, msg} when is_map(msg) <- JSON.decode(line),
+             :ok <- GenServer.call(name, {:wire, msg}) do
+          loop(socket, name, start, count + 1)
+        else
+          _ -> :gen_tcp.close(socket)
+        end
+
+      {:snapshot, base, entities} ->
+        Enum.each(entities, fn e ->
+          packet = [
+            JSON.encode_to_iodata!(
+              Map.merge(base, %{
+                "entity" => e,
+                "id" => Integer.to_string(System.unique_integer([:positive]))
+              })
+            ),
+            "\n"
+          ]
+
+          if IO.iodata_length(packet) > 65536 or :gen_tcp.send(socket, packet) != :ok,
+            do: exit(:normal)
+        end)
+
+        loop(socket, name, start, count)
+
+      {:write, packet} ->
+        if IO.iodata_length(packet) <= 65536 and :gen_tcp.send(socket, packet) == :ok,
+          do: loop(socket, name, start, count)
+
+      _ ->
+        :ok
+    after
+      15000 -> :ok
+    end
+  end
+end

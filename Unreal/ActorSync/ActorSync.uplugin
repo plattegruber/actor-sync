@@ -1,0 +1,9 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1.0",
+  "FriendlyName": "Actor Sync",
+  "Description": "Bind persistent entities to world-local actors",
+  "Category": "Networking",
+  "Modules": [{"Name":"ActorSync","Type":"Runtime","LoadingPhase":"Default"}]
+}

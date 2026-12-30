@@ -1,0 +1,7 @@
+/_build/
+*.beam
+/erl_crash.dump
+/demo.state*
+/Unreal/**/Binaries/
+/Unreal/**/Intermediate/
+__pycache__/

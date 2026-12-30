@@ -1,0 +1,78 @@
+# Actor Sync 0.1
+
+An Elixir authority service and an Unreal Engine plugin for persistent rigid bodies. The example follows one vessel named Kite, initially 100 m along +X, traveling at 10 m/s. No Loom installation, game project, database or Hex package is needed for the server.
+
+**Prototype status** — Elixir 1.18.3 on OTP 27 was tested on Linux. Unreal 5.5 desktop is the target. The plugin has not been built or run in Unreal. Use [the local Unreal runner](LOCAL-UNREAL.md) to build a disposable project and test your installed version. See [the test matrix](docs/checks.md), [protocol and design decision](docs/protocol.md) and [measurements](docs/benchmarks.md).
+
+## Start the demo
+
+In this cloud instance use the existing checkout and run the first two commands in each shell. On a local machine with Elixir 1.18 and OTP 27 installed, start in the repository root and skip those two commands.
+
+```sh
+cd /workspace/actor-sync
+export PATH=/workspace/.actor-tools/bin:$PATH
+mix compile --warnings-as-errors
+mix test
+bash test/space.sh
+python3 test/test_engine_driver.py
+python3 test/faults.py
+mix run --no-halt examples/run.exs
+```
+
+In another shell run `python3 examples/smoke.py` while Unreal is offline. This client takes the lease, sends a checkpoint, closes without a release, waits 5.3 s, reconnects, checks the single ship's position within 1 cm and attempts a stale write. A failed assertion or timeout exits nonzero. The C++ fixture check needs g++ and Python 3. It tests portable plugin math only.
+
+For interactive development use `iex -S mix run examples/run.exs` instead of running a second server. Check `ActorSync.status(Demo.World)` twice a few seconds apart. The ship advances even when no peer is present. The demo stores trusted local Erlang terms in `demo.state`. Use the same working directory when restarting. For a fresh flight, stop the service and move the state file to a backup path. The local development key is public. Never forward this port over an unencrypted network.
+
+## Connect a clean Unreal project
+
+1. Run the demo on the game machine, or set up a mutually authenticated TLS tunnel between loopback endpoints. A cloud loopback port is private to that instance. For a local demo the easiest option is to run the same repository locally.
+2. Create a UE 5.5 Blank C++ project. Close the editor. Copy the entire `Unreal/ActorSync` directory into `<project>/Plugins/ActorSync`. Regenerate project files, build the Development Editor target and enable Actor Sync in Edit → Plugins. Restart the editor.
+3. In Project Settings → Actor Sync enable **Enabled** and **Local Demo**. Leave world `demo`, port 4141 and the class map empty. This permits a built-in vessel class with a cube hull, zero gravity, zero damping and a following camera. Use a lit level with empty space along +X at Z=0. Remove or lower the floor so it does not intersect the hull. Use one PIE player.
+4. Press Play. Expect one hull, one binding, one grant and the mission `outbound`. The debug overlay identifies the session. Inspect the changing X coordinate in the actor transform or with IEx. The default component asks for physics once all members bind. To watch headless motion first, use a placed component with **Request Physics** off and call **Acquire Physics** from Blueprint.
+5. Run a standalone game process for the crash test. Terminate only that game process without calling **Release Physics**. Wait over five seconds. Verify `ActorSync.status(Demo.World).owners["ship"]` is `:host`. Relaunch and verify one vessel at its advanced X, with a new session. For a planned transfer call **Release Physics** and wait until the server shows host ownership before quitting. Abrupt teardown uses lease expiry. Restarting the server also requires no game-side reconnect code.
+
+For custom visuals create an Actor Blueprint with a movable, physics-capable primitive root with collision. Add **Actor Sync Component** and set **Type Key** to `vessel`. Map `vessel` to this class in **Classes**. Leave **Persistent Id** blank on the template. For a placed vessel set it to `ship` on the instance. A second instance with the same ID is rejected. The default class map and optional Versions map are local allowlists. Ensure soft-referenced assets are cooked. For a private deployment disable Local Demo, set the credential source variable name and configure a matching private server key. The client and server only dial or bind IPv4 loopback. The transport flag does not provision or verify an external tunnel.
+
+## Host API
+
+Use `{:actor_sync, path: "../actor-sync"}` as a Mix dependency. Start `{ActorSync, options}` under a supervisor. See [Demo.options/2 and its adapter](examples/demo.exs) for a complete registration. Give each supervised child a unique child spec ID, module name, store and port. A world has one host coordinator and one authenticated runtime.
+
+| Options | Meaning |
+|---|---|
+| name, world, port, key, transport | Registered module, opaque world, TCP port, secret string and explicit :local_dev or :tls_tunnel |
+| host, store, types | Adapter module, its storage argument and a map of type keys to version, binding, fields, commands and events |
+| interest | Pure entity predicate, defaults to all. Publish updated entities when membership changes. A live group stays pinned until handoff. |
+| interval, heartbeat, lease | 100, 1000 and 5000 ms. Choose a lease at least three heartbeat intervals long and longer than the checkpoint interval. Each group needs fresh samples throughout its lease. |
+| clock, mono, rate | Zero-argument integer millisecond clocks and simulation multiplier. A non-unit rate blocks grants. Use controlled clocks only for tests. |
+| observe | Fast function receiving :fallback, :sample_age or :reject and a value. Send to a separate metrics process for expensive work. |
+
+Types support :string, :entity_id, :boolean and :integer arguments. The two binding policies are :placed_only and :spawn_if_missing. The host adapter loads a map containing :entities keyed by persistent ID, stores the complete updated map atomically and advances an entity to a requested time for :read, :expired or :restart. Advance is pure, so repeated reads do not double-apply elapsed motion. Implement policy for interrupted actions in the host. Report returns a new state and a result string in :live or :reconcile mode. Treat the effect and its key as a single transaction. Optional create/2 approves a new entity or returns :deny. Never run external side effects inside these pure callbacks.
+
+Use IEx to publish a mission or issue a command. Bind **On Command** before testing the command. In the Blueprint handler, call **Complete** with the same request ID and the outcome. Call **Cable Snapped** with a cable ID for a consequential event. An empty return indicates a local failure. On Status on the world subsystem carries errors and committed results.
+
+```elixir
+ship = ActorSync.status(Demo.World).entities["ship"]
+ActorSync.put(Demo.World, put_in(ship, ["fields", "mission"], "tow"))
+deadline = System.system_time(:millisecond) + 10_000
+ActorSync.command(Demo.World, "capture-1", "ship", "begin_capture",
+  %{"target_id" => "payload"}, deadline)
+flush()
+ActorSync.outcome(Demo.World, "capture-1")
+```
+
+The caller receives `{:command, id, :received}`, then a result string or `:unknown`. Check the persistent outcome before attempting recovery. Never reuse a command ID. Use `ActorSync.delete(Demo.World, id)` only for permanent removal after authority returns. To add another ship, copy the entity, assign fresh entity and group IDs, offset its position and call put. The following example changes the single-ship smoke fixture, so use a separate demo store for this experiment.
+
+```elixir
+second = %{ship | "entity_id" => "escort", "group" => "escort-flight"}
+[x, y, z] = second["motion"]["p"]
+ActorSync.put(Demo.World, put_in(second, ["motion", "p"], [x, y + 20, z]))
+```
+
+Data-backed and registered processes publish through the same put API. A replacement process should look up its durable ID and current state before publishing. Process exit does not delete anything. See the Registry test in [session_test.exs](test/session_test.exs). The library has no automatic Registry watcher. Owners must publish changes.
+
+## Current limits
+
+- The demo models constant linear velocity and grounded or sleeping bodies in world frame 0. It does not model tow constraints, angular integration or a general mission engine. The sample host approves Cargo Arrived for shipment-1 only from ship on its outbound mission after a checkpoint reaches X ≥ 150 m. The host records at most one delivery for that shipment, even across event IDs. Late reports enter manual reconciliation. No gameplay completion is inferred on fallback.
+- Plugin Blueprint payloads implement the vessel example. Other schemas need explicit client field and handler mappings. Unavailable classes stay pending. There is no read-only observer role.
+- Active grants require full-group checkpoints fitting one line. The server allows 16 connections and 500 incoming messages per second per connection. Large numbers of independent groups require further batching. The demo synchronously replaces the whole state file on each mutation. Use transactional host storage for production and define retention for deduplication records.
+- The outbox uses local files, synchronous disk writes and a single active sender. Network waits and JSON parsing run on a worker. Asset loading and object creation still run on the game thread. Long stalls, level streaming and real physics need validation in the engine.

@@ -1,0 +1,44 @@
+# Verification
+
+Run `mix test --warnings-as-errors`, `bash test/space.sh` and the two-shell smoke check in the README. The socket suite uses real loopback TCP on port 14141 with manually controlled server clocks. The Python peer uses a real clock. Each must exit zero. The benchmark is independent.
+
+## Evidence from Linux loopback
+
+- The 31 ExUnit cases passed twice with seeds 967985 and 0. One case checks 800 generated packets over 20 sessions against a position oracle. Another suspends the connection process and verifies eviction and recovery to revision 270. Test ordering varies with the seed. The generated trace uses its own fixed random seed.
+- `python3 test/faults.py` passed on disposable local processes. Killing the Python writer led to one moving ship and stale-token rejection. Killing the BEAM VM immediately before saving an event left a pending report on replay. Killing it immediately after replacement but before acknowledgement yielded one delivery even after retransmission under a second event ID. These are process failures with the filesystem intact. No power loss was simulated.
+- `bash test/space.sh` passed with g++ against the exact plugin headers for coordinates, lease cutoff and revision tracking. It checks missing items, duplicates, a dropped revision, resync, 1,000 staged rows and the exact JSON integer boundary.
+- `python3 test/test_engine_driver.py` passed three harness checks for project generation, missing engines and report parsing. Unreal code did not run during these checks.
+
+## Engine checks still to run
+
+Start with [the disposable local runner](../LOCAL-UNREAL.md). The following command is an alternative for running just the fixture on an existing project.
+
+After building the project described in the quickstart, supply absolute paths and run the fixture check. Inspect the automation report for one executed passing test named ActorSync.Protocol.V1. An empty result is a failure.
+
+```sh
+"$UE/Engine/Binaries/Linux/UnrealEditor-Cmd" "$PROJECT" -unattended -NullRHI -nosound \
+  -ActorSyncFixture="$PWD/fixtures/v1.json" \
+  -ExecCmds="Automation RunTests ActorSync.Protocol.V1" \
+  -TestExit="Automation Test Queue Empty" -ReportExportPath="$PWD/ue-report"
+```
+
+The following matrix separates observed service behavior from checks requiring real peers. Use a separate demo store per case. In IEx inspect ActorSync.status(Demo.World), Demo.load("demo.state"), and the component flags. Fail each case if any listed invariant fails.
+
+| Case | Automated evidence here | Remaining real-peer check |
+|---|---|---|
+| T01 | Two Registry processes successively update one stable ID. Smoke reconnects. | Start PIE before and after Elixir. Restart the publishing process. Count one bound hull. |
+| T02 | Revisioned delete prevents ID reuse. Interest removal and re-entry preserve identity. | Use placed_only, stream the level out and in, register a duplicate and check both paths in the warning. Release, delete and verify no resurrection. |
+| T03 | Command receipt and result, mission update and retry after lost event acknowledgement produce one damage record. | Trigger Cable Snapped, interrupt the return path, restart sender and check the pending file clears once with one damage record. |
+| T04 | Mutations queued during a snapshot, early grant refusal and explicit refresh return the correct set. | Drop one put via a local testing relay, send the next revision and require a new baseline before grant. |
+| T05 | Retried release advances 600 m in 60 simulated seconds within 1 cm. | Call Release Physics, wait for acknowledgement, close for 60 s and measure X using actual elapsed time. |
+| T06 | Two-member group, partition, lost first grant, restart and stale tokens. | Terminate the game during a tow and check both bodies transfer together. The demo has no tether physics. |
+| T07 | Moving-origin arithmetic, rotation validation, portable C++ coordinate round trip and invalid origin rejection. | Switch cameras and shift world origin. Compare absolute X within 1 cm and quaternion orientation within 10⁻⁵ radians. Session and token must remain unchanged. |
+| T08 | Grounded position remains fixed and accelerated clock cannot receive grants. | Ground the ship in the host after release, reconnect and verify no physics flag while simulation time advances. |
+| T09 | Invalid key, world, version, quaternion and unauthorized write are rejected. | Check game logs and UI for redacted diagnostics and unchanged state. |
+| T10 | Competing socket refused, blocked lease expires and previously accepted motion survives. | Connect a second game and block the first past expiry. Restore both. Check a single owner and bounded queues in the overlay. |
+
+The editor automation test covers fixture decoding, units, rotation and the lease cutoff. The local runner automates the single-vessel crash path. Remaining two-runtime checks are manual. No Unreal run or game-thread timing was possible on the onboarding machine.
+
+## Release decision
+
+Keep the prototype out of production until both peers pass the matrix on each supported engine and platform. Record build IDs, seeds, engine version, logs, storage configuration and observed timing. Repeat with realistic latency, frame stalls longer than the lease, lost acknowledgements and a slow or full disk. Test actual TLS termination, credential rotation and the production host transaction boundary. Verify that corrupt storage fails closed and that restoration preserves deduplication history. Check packaging, large-world physics, queue peaks, memory growth and frame timings over sustained production-scale runs. A passing synthetic benchmark alone cannot establish any of these properties.

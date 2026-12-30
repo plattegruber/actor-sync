@@ -1,0 +1,666 @@
+defmodule SessionTest do
+  use ExUnit.Case
+  @fixture JSON.decode!(File.read!("fixtures/v1.json"))
+  @hello @fixture["hello"]
+  setup context do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "actor-#{System.unique_integer([:positive])}-#{System.os_time()}"
+      )
+
+    on_exit(fn -> File.rm(path) end)
+    {:ok, time} = Agent.start_link(fn -> 0 end)
+    clock = fn -> Agent.get(time, & &1) end
+
+    e =
+      Demo.load(path).entities["ship"]
+      |> Map.put("motion", @fixture["motion"])
+      |> Map.put("grounded", context[:grounded] || false)
+
+    Demo.save(path, %{entities: %{"ship" => e}, damage: [], pending: []})
+    opts = Demo.options(path, clock: clock, mono: clock, rate: context[:rate] || 1, port: 14141)
+    start_supervised!({ActorSync, opts})
+    %{time: time, path: path, opts: opts}
+  end
+
+  defp connect(n \\ 50) do
+    case :gen_tcp.connect({127, 0, 0, 1}, 14141, [
+           :binary,
+           active: false,
+           nodelay: true,
+           packet: :line,
+           buffer: 65536,
+           packet_size: 65536
+         ]) do
+      {:ok, s} ->
+        {s, ""}
+
+      _ when n > 0 ->
+        Process.sleep(10)
+        connect(n - 1)
+    end
+  end
+
+  defp read({s, _}, kind) do
+    assert {:ok, line} = :gen_tcp.recv(s, 0, 1500)
+    msg = JSON.decode!(line)
+    assert msg["kind"] == kind, inspect(msg)
+    msg
+  end
+
+  defp send_msg({s, session}, kind, data \\ %{}) do
+    base = %{
+      "id" => Integer.to_string(System.unique_integer([:positive])),
+      "session" => session,
+      "v" => 1,
+      "world" => "demo",
+      "kind" => kind
+    }
+
+    :ok = :gen_tcp.send(s, [JSON.encode!(Map.merge(base, data)), "\n"])
+  end
+
+  defp ready do
+    c = connect()
+    send_msg(c, "hello", @hello)
+    w = read(c, "welcome")
+    a = {elem(c, 0), w["session"]}
+    read(a, "begin")
+    rows = for _ <- ActorSync.status(Demo.World).entities, do: read(a, "item")["entity"]
+    send_msg(a, "ready", %{"ref" => read(a, "end")["id"]})
+    sync(a)
+    {a, rows}
+  end
+
+  defp sync(c) do
+    send_msg(c, "ping")
+    read(c, "pong")
+  end
+
+  defp grant(c) do
+    send_msg(c, "acquire", %{"group" => "flight", "rev" => ActorSync.status(Demo.World).rev})
+    read(c, "grant")
+  end
+
+  defp sample(g, seq),
+    do:
+      Map.take(g, ["group", "token", "bodies", "at"])
+      |> Map.merge(%{"seq" => seq, "id" => "sample"})
+
+  defp x(e), do: hd(e["motion"]["p"])
+  defp ship, do: ActorSync.status(Demo.World).entities["ship"]
+
+  test "T06 partition, coupled handoff, delayed writer and lost grant", %{time: t} do
+    f = @fixture["partition"]
+    :ok = ActorSync.put(Demo.World, %{ship() | "entity_id" => "tow"})
+    {c, _} = ready()
+    g = grant(c)
+    assert map_size(g["bodies"]) == 2
+    send_msg(c, "sample", sample(g, f["checkpoint"]))
+    sync(c)
+    :gen_tcp.close(elem(c, 0))
+    Agent.update(t, fn _ -> f["expires"] end)
+    assert x(ship()) == 150
+    Agent.update(t, fn _ -> f["return"] end)
+    {b, rows} = ready()
+    assert Enum.all?(rows, &(x(&1) == f["expected_x"]))
+    grant(b)
+    send_msg(b, "sample", sample(g, f["stale"]))
+    assert read(b, "error")["reason"] == f["reason"]
+    Agent.update(t, fn _ -> 25000 end)
+    assert x(ship()) == 350
+  end
+
+  test "restart invalidates token", %{opts: opts, time: t} do
+    {c, _} = ready()
+    g = grant(c)
+    stop_supervised!(ActorSync)
+    Agent.update(t, fn _ -> 3000 end)
+    start_supervised!({ActorSync, opts})
+    {b, [e]} = ready()
+    assert x(e) == 130
+    send_msg(b, "sample", sample(g, 2))
+    assert read(b, "error")["reason"] == "invalid_grant"
+  end
+
+  test "T05 retry release then sixty seconds", %{time: t} do
+    {c, _} = ready()
+    g = grant(c)
+
+    for _ <- 1..2 do
+      send_msg(c, "release", sample(g, 1))
+      read(c, "released")
+    end
+
+    Agent.update(t, fn _ -> 60000 end)
+    {_, [e]} = ready()
+    assert_in_delta x(e), 700, 0.01
+  end
+
+  test "T03 commands, mission, durable dedup after lost ack", %{path: p, time: t} do
+    {c, _} = ready()
+    g = grant(c)
+    :ok = ActorSync.put(Demo.World, put_in(ship(), ["fields", "mission"], "tow"))
+    assert read(c, "put")["entity"]["fields"]["mission"] == "tow"
+
+    :ok =
+      ActorSync.command(Demo.World, "cmd", "ship", "begin_capture", %{"target_id" => "t"}, 500)
+
+    read(c, "command")
+    send_msg(c, "receipt", %{"ref" => "cmd"})
+    send_msg(c, "result", %{"ref" => "cmd", "result" => "done"})
+    assert_receive {:command, "cmd", :received}, 1000
+    assert_receive {:command, "cmd", "done"}, 1000
+    assert ActorSync.outcome(Demo.World, "cmd") == {:ok, "done"}
+
+    event = %{
+      "id" => "event",
+      "name" => "cable_snapped",
+      "args" => %{"cable_id" => "c"},
+      "token" => g["token"],
+      "entity_id" => "ship",
+      "at" => 0
+    }
+
+    send_msg(c, "event", event)
+    for _ <- 1..100, Demo.load(p).damage == [], do: Process.sleep(2)
+    assert Demo.load(p).damage == ["c"]
+    :gen_tcp.close(elem(c, 0))
+    Agent.update(t, fn _ -> 5001 end)
+    {b, _} = ready()
+    send_msg(b, "event", event)
+    assert read(b, "committed")["result"] == "recorded"
+    assert Demo.load(p).damage == ["c"]
+  end
+
+  test "T04 snapshot barrier, ordered mutations, refresh and tombstone" do
+    c = connect()
+    send_msg(c, "hello", @hello)
+    a = {elem(c, 0), read(c, "welcome")["session"]}
+    e = %{ship() | "entity_id" => "two"}
+    :ok = ActorSync.put(Demo.World, e)
+    :ok = ActorSync.put(Demo.World, e)
+    :ok = ActorSync.delete(Demo.World, "two")
+    assert {:error, :entity} = ActorSync.put(Demo.World, e)
+    for k <- ["begin", "item", "end"], do: read(a, k)
+    send_msg(a, "acquire", %{"group" => "flight", "rev" => ActorSync.status(Demo.World).rev})
+    assert [1, 2, 3] == for(k <- ["put", "put", "delete"], do: read(a, k)["rev"])
+    assert read(a, "error")["reason"] == "not_ready"
+    send_msg(a, "refresh")
+    assert read(a, "begin")["rev"] == 3
+    assert read(a, "item")["entity"]["entity_id"] == "ship"
+    read(a, "end")
+  end
+
+  @tag grounded: true
+  test "T08 grounded", %{time: t} do
+    Agent.update(t, fn _ -> 60000 end)
+    {c, [e]} = ready()
+    assert x(e) == 100
+    send_msg(c, "acquire", %{"group" => "flight", "rev" => ActorSync.status(Demo.World).rev})
+    assert read(c, "error")["reason"] == "unavailable"
+  end
+
+  @tag rate: 2
+  test "T08 accelerated" do
+    {c, _} = ready()
+    send_msg(c, "acquire", %{"group" => "flight", "rev" => ActorSync.status(Demo.World).rev})
+    assert read(c, "error")["reason"] == "not_ready"
+  end
+
+  test "T09 validation and T10 competing runtime" do
+    {a, _} = ready()
+    c = connect()
+
+    for {changes, reason} <- [
+          {%{"key" => "bad"}, "authentication"},
+          {%{"world" => "wrong"}, "world"},
+          {%{"v" => 2}, "version"},
+          {%{}, "busy"}
+        ] do
+      send_msg(c, "hello", Map.merge(@hello, changes))
+      assert read(c, "error")["reason"] == reason
+    end
+
+    g = grant(a)
+    send_msg(a, "sample", put_in(sample(g, 1), ["bodies", "ship", "q"], [0, 0, 0, 0]))
+    assert read(a, "error")["reason"] == "motion"
+    send_msg(a, "put", %{"mission" => "x"})
+    assert read(a, "error")["reason"] == "unsupported"
+    assert ship()["fields"]["mission"] == "outbound"
+  end
+
+  test "a lost grant still expires with a responsive socket", %{time: t} do
+    {c, _} = ready()
+    grant(c)
+    Agent.update(t, fn _ -> 4000 end)
+    sync(c)
+    Agent.update(t, fn _ -> 5000 end)
+    assert ActorSync.status(Demo.World).owners["ship"] == :host
+    {_, [e]} = ready()
+    assert x(e) == 150
+  end
+
+  test "an entire motion group crosses the default TCP buffer" do
+    e = ship()
+    for i <- 1..32, do: :ok = ActorSync.put(Demo.World, %{e | "entity_id" => "other-#{i}"})
+    {c, _} = ready()
+    g = grant(c)
+    assert byte_size(JSON.encode!(g)) > 4096
+    assert map_size(g["bodies"]) == 33
+    send_msg(c, "release", sample(g, 1))
+    read(c, "released")
+  end
+
+  test "T01 process replacement updates a single identity" do
+    {c, _} = ready()
+    start_supervised!({Registry, keys: :unique, name: Demo.Registry})
+
+    for name <- ["Kite", "Replacement"] do
+      pid =
+        spawn(fn ->
+          Registry.register(Demo.Registry, "ship", nil)
+          :ok = ActorSync.put(Demo.World, put_in(ship(), ["fields", "callsign"], name))
+
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      ref = Process.monitor(pid)
+      assert read(c, "put")["entity"]["fields"]["callsign"] == name
+      assert [{^pid, _}] = Registry.lookup(Demo.Registry, "ship")
+      send(pid, :stop)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+      assert map_size(ActorSync.status(Demo.World).entities) == 1
+    end
+  end
+
+  test "T07 moving frame, rotation and large offset" do
+    f = @fixture["moving_origin"]
+    assert (f["world_m"] - f["origin_m"]) * 100 == f["local_cm"]
+    assert (f["world_mps"] - f["origin_mps"]) * 100 == f["local_cmps"]
+    assert ActorSync.Motion.valid?(%{@fixture["motion"] | "q" => f["rotation"]})
+    {c, _} = ready()
+    g = grant(c)
+    send_msg(c, "sample", put_in(sample(g, 1), ["bodies", "ship", "origin"], 2))
+    assert read(c, "error")["reason"] == "motion"
+    assert ActorSync.status(Demo.World).owners["ship"] == :physics
+  end
+
+  test "headless poses are opt-in and stop at the handoff", %{time: t} do
+    c = connect()
+    send_msg(c, "hello", Map.put(@hello, "poses", true))
+    a = {elem(c, 0), read(c, "welcome")["session"]}
+    read(a, "begin")
+    read(a, "item")
+    send_msg(a, "ready", %{"ref" => read(a, "end")["id"]})
+    assert read(a, "poses")["bodies"]["ship"]["p"] == [100, 0, 0]
+    Agent.update(t, fn _ -> 100 end)
+    assert read(a, "poses")["bodies"]["ship"]["p"] == [101, 0, 0]
+    grant(a)
+    Agent.update(t, fn _ -> 300 end)
+    Process.sleep(110)
+    sync(a)
+  end
+
+  test "expired reports are held for reconciliation", %{time: t, path: path} do
+    {c, _} = ready()
+    g = grant(c)
+    Agent.update(t, fn _ -> 6000 end)
+    {b, _} = ready()
+
+    send_msg(b, "event", %{
+      "name" => "cable_snapped",
+      "args" => %{"cable_id" => "c"},
+      "token" => g["token"],
+      "entity_id" => "ship",
+      "at" => 20
+    })
+
+    assert read(b, "committed")["result"] == "pending_review"
+    assert %{pending: [_], damage: []} = Demo.load(path)
+  end
+
+  test "snapshot interest and invisible changes", %{opts: opts} do
+    stop_supervised!(ActorSync)
+
+    start_supervised!(
+      {ActorSync, Keyword.put(opts, :interest, fn e -> e["fields"]["mission"] == "outbound" end)}
+    )
+
+    {a, _} = ready()
+    :ok = ActorSync.put(Demo.World, put_in(ship(), ["fields", "mission"], "hidden"))
+    assert read(a, "leave")["entity_id"] == "ship"
+    :ok = ActorSync.put(Demo.World, ship())
+    assert read(a, "cursor")["rev"] == 2
+    send_msg(a, "acquire", %{"group" => "flight", "rev" => ActorSync.status(Demo.World).rev})
+    assert read(a, "error")["reason"] == "unavailable"
+    :ok = ActorSync.put(Demo.World, put_in(ship(), ["fields", "mission"], "outbound"))
+    assert read(a, "put")["rev"] == 3
+  end
+
+  defmodule ApprovingHost do
+    defdelegate load(path), to: Demo
+    defdelegate save(path, state), to: Demo
+    defdelegate advance(e, t, reason), to: Demo
+
+    def create(d, %{"type" => "vessel", "args" => args}) when args == %{} do
+      {:ok, %{d.entities["ship"] | "entity_id" => "approved", "group" => "new"}}
+    end
+
+    def create(_, _), do: :deny
+  end
+
+  test "B5 approval is optional and request IDs survive restart", %{opts: opts} do
+    {c, _} = ready()
+    request = %{"id" => "build", "type" => "vessel", "args" => %{}}
+    send_msg(c, "create", request)
+    assert read(c, "error")["reason"] == "creation_disabled"
+    stop_supervised!(ActorSync)
+    opts = Keyword.put(opts, :host, ApprovingHost)
+    start_supervised!({ActorSync, opts})
+    {a, _} = ready()
+    send_msg(a, "create", request)
+    assert read(a, "put")["entity"]["entity_id"] == "approved"
+    assert read(a, "created")["entity_id"] == "approved"
+    stop_supervised!(ActorSync)
+    start_supervised!({ActorSync, opts})
+    {b, rows} = ready()
+    assert length(rows) == 2
+    send_msg(b, "create", request)
+    assert read(b, "created")["entity_id"] == "approved"
+  end
+
+  test "T10 reconnect before expiry and recovery after a final checkpoint", %{time: t} do
+    {c, _} = ready()
+    g = grant(c)
+    send_msg(c, "sample", put_in(sample(g, 1), ["bodies", "ship", "p"], [350, 0, 0]))
+    sync(c)
+    :gen_tcp.close(elem(c, 0))
+    Agent.update(t, fn _ -> 4900 end)
+    b = connect()
+    send_msg(b, "hello", @hello)
+    assert read(b, "error")["reason"] == "busy"
+    Agent.update(t, fn _ -> 5000 end)
+    {_, [e]} = ready()
+    assert x(e) == 400
+  end
+
+  @tag :resilience
+  test "heartbeats alone cannot perpetuate a stalled writer after its first sample", %{time: t} do
+    {a, _} = ready()
+    g = grant(a)
+    send_msg(a, "sample", sample(g, 1))
+    sync(a)
+    Agent.update(t, fn _ -> 4000 end)
+    sync(a)
+    Agent.update(t, fn _ -> 5000 end)
+    assert ActorSync.status(Demo.World).owners["ship"] == :host
+    assert x(ship()) == 150
+  end
+
+  @tag :resilience
+  test "a replacement runtime cannot complete an earlier session's command", %{time: t} do
+    {a, _} = ready()
+
+    :ok =
+      ActorSync.command(
+        Demo.World,
+        "order",
+        "ship",
+        "begin_capture",
+        %{"target_id" => "tow"},
+        10000
+      )
+
+    read(a, "command")
+    Agent.update(t, fn _ -> 5000 end)
+    {b, _} = ready()
+    send_msg(b, "result", %{"ref" => "order", "result" => "done"})
+    sync_result = read(b, "error")
+    assert sync_result["reason"] == "unknown_command"
+    assert_receive {:command, "order", :unknown}
+    assert ActorSync.outcome(Demo.World, "order") == {:ok, :unknown}
+  end
+
+  @tag :resilience
+  test "conflicting retries cannot consume another event acknowledgement", %{path: path} do
+    {c, _} = ready()
+    g = grant(c)
+
+    e = %{
+      "name" => "cable_snapped",
+      "id" => "k",
+      "args" => %{"cable_id" => "rope1"},
+      "entity_id" => "ship",
+      "token" => g["token"],
+      "at" => 0
+    }
+
+    send_msg(c, "event", e)
+    assert read(c, "committed")["result"] == "recorded"
+    send_msg(c, "event", put_in(e, ["args", "cable_id"], "rope2"))
+    assert read(c, "error")["reason"] == "id_conflict"
+    assert Demo.load(path).damage == ["rope1"]
+  end
+
+  @tag :resilience
+  test "conflicting final checkpoint cannot be acknowledged as a successful retry" do
+    {c, _} = ready()
+    g = grant(c)
+    send_msg(c, "release", sample(g, 1))
+    read(c, "released")
+    send_msg(c, "release", put_in(sample(g, 1), ["bodies", "ship", "p"], [1, 0, 0]))
+    assert read(c, "error")["reason"] == "id_conflict"
+    assert x(ship()) == 100
+  end
+
+  @tag :resilience
+  test "a stale baseline cannot acquire a group that changed during transfer" do
+    {c, _} = ready()
+    :ok = ActorSync.put(Demo.World, %{ship() | "entity_id" => "tow"})
+    send_msg(c, "acquire", %{"group" => "flight", "rev" => 0})
+    read(c, "put")
+    assert read(c, "error")["reason"] == "stale_baseline"
+    assert ActorSync.status(Demo.World).owners == %{"ship" => :host, "tow" => :host}
+  end
+
+  @tag :resilience
+  test "late host publication cannot rewind a released checkpoint", %{time: t} do
+    {a, [baseline]} = ready()
+    g = grant(a)
+    Agent.update(t, fn _ -> 1000 end)
+
+    final =
+      sample(g, 1)
+      |> Map.put("at", 1000)
+      |> put_in(["bodies", "ship", "at"], 1000)
+      |> put_in(["bodies", "ship", "p"], [200, 0, 0])
+
+    send_msg(a, "release", final)
+    read(a, "released")
+
+    assert {:error, :stale_motion} =
+             ActorSync.put(Demo.World, put_in(baseline, ["fields", "mission"], "new"))
+
+    assert x(ship()) == 200
+  end
+
+  test "repeated partitions with generated stale, malformed and reordered writes", %{time: t} do
+    :rand.seed(:exsss, {91, 22, 130})
+
+    Enum.reduce(1..20, nil, fn round, old ->
+      start = (round - 1) * 10000
+      Agent.update(t, fn _ -> start end)
+      {c, [baseline]} = ready()
+      assert x(baseline) == if(round == 1, do: 100, else: (round - 1) * 1000 + 139.6)
+      g = grant(c)
+      assert is_nil(old) or g["token"] != old
+
+      Enum.reduce(1..40, {0, x(baseline)}, fn i, {seq, prev} ->
+        at = start + i
+        Agent.update(t, fn _ -> at end)
+        pos = round * 1000 + i
+
+        m =
+          sample(g, seq + 1)
+          |> Map.put("at", at)
+          |> put_in(["bodies", "ship", "at"], at)
+          |> put_in(["bodies", "ship", "p"], [pos, 0, 0])
+
+        {packet, rejection} =
+          case if(i == 40, do: 1, else: :rand.uniform(10)) do
+            n when n <= 3 -> {m, nil}
+            4 -> {Map.put(m, "seq", seq), "stale"}
+            5 -> {Map.put(m, "token", old || "obsolete"), "invalid_grant"}
+            6 -> {Map.put(m, "at", at + 251), "stale"}
+            7 -> {Map.put(m, "bodies", %{}), "motion"}
+            8 -> {put_in(m, ["bodies", "ship", "q"], [0, 1, 0, 1]), "motion"}
+            9 -> {put_in(m, ["bodies", "ship", "p"], [1, 2, "bad"]), "motion"}
+            10 -> {Map.put(m, "seq", 9_007_199_254_740_992), "stale"}
+          end
+
+        send_msg(c, "sample", packet)
+
+        if rejection do
+          assert read(c, "error")["reason"] == rejection
+          assert x(ship()) == prev
+          {seq, prev}
+        else
+          sync(c)
+          assert x(ship()) == pos
+          {seq + 1, pos}
+        end
+      end)
+
+      :gen_tcp.close(elem(c, 0))
+      g["token"]
+    end)
+  end
+
+  test "a blocked writer is evicted and its durable revisions resynchronize", %{time: time} do
+    {c, _} = ready()
+    g = grant(c)
+    send_msg(c, "sample", sample(g, 1))
+    sync(c)
+    pid = :sys.get_state(Demo.World).peer
+    ref = Process.monitor(pid)
+    true = :erlang.suspend_process(pid)
+
+    try do
+      for n <- 1..270 do
+        :ok =
+          ActorSync.put(Demo.World, put_in(ship(), ["fields", "callsign"], Integer.to_string(n)))
+      end
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 1500
+    after
+      if Process.alive?(pid), do: :erlang.resume_process(pid)
+    end
+
+    assert ActorSync.status(Demo.World).owners["ship"] == :physics
+    Agent.update(time, fn _ -> 5000 end)
+    {_, [e]} = ready()
+    assert e["fields"]["callsign"] == "270"
+    assert e["rev"] == 270
+    assert x(e) == 150
+  end
+
+  test "broken and oversize lines close only the originating connection" do
+    {a, _} = ready()
+
+    for line <- ["{oops}\n", <<255, 10>>, String.duplicate("x", 66000) <> "\n", "[]\n"] do
+      {socket, _} = connect()
+      :ok = :gen_tcp.send(socket, line)
+      assert {:error, reason} = :gen_tcp.recv(socket, 0, 2000)
+      assert reason in [:closed, :econnreset]
+      sync(a)
+    end
+  end
+
+  test "an unacknowledged irreversible command expires unknown and never replays", %{
+    time: t,
+    opts: opts
+  } do
+    {a, _} = ready()
+
+    cmd = fn deadline ->
+      ActorSync.command(
+        Demo.World,
+        "once",
+        "ship",
+        "begin_capture",
+        %{"target_id" => "tow"},
+        deadline
+      )
+    end
+
+    assert :ok = cmd.(100)
+    read(a, "command")
+    Agent.update(t, fn _ -> 100 end)
+    send_msg(a, "result", %{"ref" => "once", "result" => "late"})
+    assert read(a, "error")["reason"] == "unknown_command"
+    assert_receive {:command, "once", :unknown}
+    stop_supervised!(ActorSync)
+    start_supervised!({ActorSync, opts})
+    {b, _} = ready()
+    assert {:error, :duplicate_or_expired} = cmd.(200)
+    assert ActorSync.outcome(Demo.World, "once") == {:ok, :unknown}
+    sync(b)
+  end
+
+  test "a partial group release leaves every member under the same authority" do
+    :ok = ActorSync.put(Demo.World, %{ship() | "entity_id" => "tow"})
+    {a, _} = ready()
+    g = grant(a)
+    m = sample(g, 1) |> put_in(["bodies", "ship", "p"], [1000, 0, 0])
+    send_msg(a, "release", update_in(m, ["bodies"], &Map.delete(&1, "tow")))
+    assert read(a, "error")["reason"] == "motion"
+    assert x(ship()) == 100
+    assert ActorSync.status(Demo.World).owners == %{"ship" => :physics, "tow" => :physics}
+    send_msg(a, "release", m)
+    read(a, "released")
+    assert ActorSync.status(Demo.World).owners == %{"ship" => :host, "tow" => :host}
+    assert x(ship()) == 1000
+  end
+
+  test "reacquiring immediately after a clock-ahead release never rewinds simulation" do
+    {a, _} = ready()
+    g = grant(a)
+    final = sample(g, 1) |> Map.put("at", 200) |> put_in(["bodies", "ship", "at"], 200)
+    send_msg(a, "release", final)
+    read(a, "released")
+    next = grant(a)
+    assert next["at"] == 200
+    assert next["bodies"]["ship"]["at"] == next["at"]
+    stale = sample(next, 1) |> Map.put("at", 0) |> put_in(["bodies", "ship", "at"], 0)
+    send_msg(a, "sample", stale)
+    assert read(a, "error")["reason"] == "stale"
+  end
+
+  test "a higher sequence does not make a lease-old pose fresh", %{time: t} do
+    {a, _} = ready()
+    g = grant(a)
+    Agent.update(t, fn _ -> 3000 end)
+    send_msg(a, "sample", sample(g, 1))
+    sync(a)
+    Agent.update(t, fn _ -> 5000 end)
+    send_msg(a, "sample", sample(g, 2))
+    assert read(a, "error")["reason"] == "stale"
+  end
+
+  test "a second launch on a busy port cannot overwrite a live grant", %{path: path, opts: opts} do
+    {a, _} = ready()
+    grant(a)
+    before = File.read!(path)
+
+    assert {:error, :eaddrinuse} =
+             GenServer.start(ActorSync.World, Keyword.put(opts, :name, Demo.Second))
+
+    assert File.read!(path) == before
+    assert ActorSync.status(Demo.World).owners["ship"] == :physics
+    sync(a)
+  end
+end

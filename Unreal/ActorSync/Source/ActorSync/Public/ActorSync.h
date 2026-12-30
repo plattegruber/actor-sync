@@ -1,0 +1,126 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "Engine/DeveloperSettings.h"
+#include "GameFramework/Actor.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "Dom/JsonObject.h"
+#include "ActorSyncCursor.h"
+#include "ActorSync.generated.h"
+
+UCLASS(Config=Game, DefaultConfig, meta=(DisplayName="Actor Sync"))
+class ACTORSYNC_API UActorSyncSettings : public UDeveloperSettings
+{
+    GENERATED_BODY()
+public:
+    UPROPERTY(Config, EditAnywhere, Category="Session") bool Enabled = false;
+    UPROPERTY(Config, EditAnywhere, Category="Session") bool LocalDemo = false;
+    UPROPERTY(Config, EditAnywhere, Category="Session") FString WorldId = TEXT("demo");
+    UPROPERTY(Config, EditAnywhere, Category="Session") int32 Port = 4141;
+    UPROPERTY(Config, EditAnywhere, Category="Session") FString CredentialVariable = TEXT("ACTOR_SYNC_KEY");
+    UPROPERTY(Config, EditAnywhere, Category="Bindings") TMap<FString,TSoftClassPtr<AActor>> Classes;
+    UPROPERTY(Config, EditAnywhere, Category="Bindings") TMap<FString,int32> Versions;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FSyncCommand, FString, RequestId, FString, Name, FString, TargetId);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FSyncNotice, FString, Detail);
+
+UCLASS(ClassGroup=Networking, meta=(BlueprintSpawnableComponent))
+class ACTORSYNC_API UActorSyncComponent : public UActorComponent
+{
+    GENERATED_BODY()
+public:
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync", meta=(ExposeOnSpawn=true)) FString PersistentId;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync") FString TypeKey = TEXT("vessel");
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Sync") bool RequestPhysics = true;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") bool Bound = false;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") bool PhysicsOwner = false;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") FString Callsign;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") FString Mission;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") int64 Revision = 0;
+    UPROPERTY(BlueprintAssignable, Category="Sync") FSyncCommand OnCommand;
+    UPROPERTY(BlueprintAssignable, Category="Sync") FSyncNotice OnState;
+    UFUNCTION(BlueprintCallable, Category="Sync") FString CargoArrived(const FString& ShipmentId);
+    UFUNCTION(BlueprintCallable, Category="Sync") FString CableSnapped(const FString& CableId);
+    UFUNCTION(BlueprintCallable, Category="Sync") void Complete(const FString& RequestId, const FString& Result);
+    UFUNCTION(BlueprintCallable, Category="Sync") void ReleasePhysics();
+    UFUNCTION(BlueprintCallable, Category="Sync") void AcquirePhysics();
+    virtual void OnRegister() override;
+    virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+    virtual void OnUnregister() override;
+};
+
+UCLASS()
+class ACTORSYNC_API AActorSyncVessel : public AActor
+{
+    GENERATED_BODY()
+public:
+    AActorSyncVessel();
+};
+
+struct FActorSyncLink;
+struct FSyncLease
+{
+    FString Token;
+    int64 Sequence = 0;
+    double Retry = 0;
+    double LastAt = 0;
+    TSharedPtr<FJsonObject> Final;
+};
+
+UCLASS()
+class ACTORSYNC_API UActorSyncWorld : public UTickableWorldSubsystem
+{
+    GENERATED_BODY()
+public:
+    virtual bool DoesSupportWorldType(EWorldType::Type Type) const override;
+    virtual void OnWorldBeginPlay(UWorld& World) override;
+    virtual void Deinitialize() override;
+    virtual void Tick(float DeltaTime) override;
+    virtual TStatId GetStatId() const override;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") FString Status;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") FString Session;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") FString LastError;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") int32 BindingCount = 0;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") float RoundTripMs = 0;
+    UPROPERTY(BlueprintAssignable, Category="Sync") FSyncNotice OnStatus;
+    UFUNCTION(BlueprintCallable, Category="Sync") void RequestCreation(const FString& RequestId, const FString& TypeKey);
+    void Register(UActorSyncComponent* C);
+    void Unregister(UActorSyncComponent* C);
+    FString Report(UActorSyncComponent* C, const FString& Event, const FString& Field, const FString& Value);
+    void Complete(const FString& Request, const FString& Result);
+    void Release(const FString& Group);
+    void Resume(const FString& Group);
+    FString GroupFor(const FString& Id) const;
+private:
+    using Json = TSharedPtr<FJsonObject>;
+    using Weak = TWeakObjectPtr<UActorSyncComponent>;
+    TSharedPtr<FActorSyncLink, ESPMode::ThreadSafe> Link;
+    TMap<FString,Weak> Bindings;
+    TMap<FString,Weak> Placed;
+    TSet<TWeakObjectPtr<AActor>> Spawned;
+    TMap<FString,Json> Entities, Staged, Outbox;
+    TMap<FString,FSyncLease> Leases;
+    TMap<FString,FString> Requested;
+    TSet<FString> Paused;
+    TMap<FString,FTransform> Targets;
+    TMap<FString,TSet<FString>> Members;
+    void IndexGroups();
+    FString Folder, PingId;
+    double NextTry=0, Backoff=.25, NextSend=0, NextPing=0, SentPing=0, LastAck=0, Offset=0, NextReport=0;
+    double Heartbeat=1, Interval=.1, LeaseSeconds=5;
+    FActorSyncCursor Cursor;
+    bool Started=false, Staging=false, Failed=false, Reconciling=false;
+    void Notify(const FString& State);
+    void Reject(const FString& Reason);
+    void Disconnect();
+    void Handle(const Json& Message);
+    void Send(const Json& Message, bool Motion=false);
+    void Reconcile();
+    void Drop(const FString& Id);
+    void TryAcquire();
+    void Checkpoint(const FString& Group, bool Final);
+    double ServerTime() const;
+};

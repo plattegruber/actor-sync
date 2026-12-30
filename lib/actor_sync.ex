@@ -1,0 +1,45 @@
+defmodule ActorSync do
+  @moduledoc "One supervised loopback endpoint and authority coordinator per world."
+  use Supervisor
+  def start_link(options), do: Supervisor.start_link(__MODULE__, options)
+
+  def init(opts) do
+    true = Keyword.fetch!(opts, :transport) in [:local_dev, :tls_tunnel]
+    true = byte_size(Keyword.fetch!(opts, :key)) > 0
+    name = Keyword.fetch!(opts, :name)
+    tasks = Module.concat(name, Connections)
+
+    Supervisor.init(
+      [
+        {ActorSync.World, opts},
+        {Task.Supervisor, name: tasks, max_children: 16},
+        {ActorSync.Listener, {name, tasks}}
+      ],
+      strategy: :rest_for_one
+    )
+  end
+
+  def put(server, entity), do: GenServer.call(server, {:put, entity})
+  def delete(server, id), do: GenServer.call(server, {:delete, id})
+  def status(server), do: GenServer.call(server, :status)
+
+  def outcome(server, id), do: GenServer.call(server, {:outcome, id})
+
+  def command(server, id, target, name, args, deadline, expected \\ nil),
+    do: GenServer.call(server, {:command, id, target, name, args, deadline, expected, self()})
+end
+
+defmodule ActorSync.Host do
+  @moduledoc """
+  Host-owned durable state. load returns a map with entities keyed by persistent ID.
+  save must atomically persist the entire updated map or raise. advance and
+  report are pure. Resolve a registered entity by ID outside these callbacks
+  and publish replacements through ActorSync.put/2.
+  """
+  @callback load(term()) :: map()
+  @callback save(term(), map()) :: :ok
+  @callback advance(map(), integer(), atom()) :: map()
+  @callback create(map(), map()) :: {:ok, map()} | :deny
+  @optional_callbacks create: 2
+  @callback report(map(), map(), atom()) :: {map(), term()}
+end

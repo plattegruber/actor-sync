@@ -1,0 +1,125 @@
+"""Build a disposable project and verify two real standalone Unreal sessions."""
+import argparse
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+
+from driver import Host, ROOT
+
+
+def paths(root, name):
+    engine = root if root.name.lower() == "engine" else root / "Engine"
+    scripts = engine / "Build/BatchFiles"
+    if name == "Windows":
+        target, build, editor = "Win64", scripts / "Build.bat", "Win64/UnrealEditor.exe"
+    elif name == "Linux":
+        target, build, editor = "Linux", scripts / "Linux/Build.sh", "Linux/UnrealEditor"
+    elif name == "Darwin":
+        target, build, editor = "Mac", scripts / "Mac/Build.sh", "Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor"
+    else:
+        raise ValueError(name)
+    editor = engine / "Binaries" / editor
+    for path in (build, editor):
+        if not path.is_file():
+            raise FileNotFoundError(f"Check the engine root. Missing {path}")
+    return target, build, editor
+
+
+def project(folder, port):
+    dst = folder / "Probe"
+    shutil.copytree(ROOT / "test/Probe", dst)
+    shutil.copytree(ROOT / "Unreal/ActorSync", dst / "Plugins/ActorSync",
+                    ignore=shutil.ignore_patterns("Binaries", "Intermediate"))
+    (dst / "Content").mkdir()
+    (dst / "Config").mkdir()
+    (dst / "Config/DefaultGame.ini").write_text(
+        "[/Script/ActorSync.ActorSyncSettings]\nEnabled=True\nLocalDemo=True\n"
+        f"Port={port}\nWorldId=demo\n")
+    return dst / "Probe.uproject"
+
+
+def verify_report(folder):
+    report = json.loads((folder / "index.json").read_text(encoding="utf-8-sig"))
+    matches = [t for t in report["tests"] if t["fullTestPath"] == "ActorSync.Protocol.V1"]
+    assert len(matches) == 1 and matches[0]["state"] == "Success", matches
+
+
+@contextmanager
+def game(command, folder, run):
+    log = folder / f"flight-{run}.log"
+    game_process = subprocess.Popen([*command, "/Engine/Maps/Entry", "-game",
+                                     "-forcelogflush", f"-abslog={log}"])
+    try:
+        def observed(mission, timeout=30):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if game_process.poll() is not None:
+                    raise RuntimeError(f"Game exited. Inspect {log}")
+                text = log.read_text(errors="replace") if log.exists() else ""
+                assert "PROBE_DUPLICATE" not in text, log
+                xs = re.findall(r"PROBE_OWNER " + mission + r" ([-.0-9]+)", text)
+                if len(xs) >= 2 and float(xs[-1]) > float(xs[0]):
+                    return float(xs[0])
+                time.sleep(.25)
+            raise TimeoutError(f"No moving owner with mission {mission} in {log}")
+        yield observed
+    finally:
+        if game_process.poll() is None:
+            game_process.kill()
+        game_process.wait(timeout=30)
+
+
+def run(root):
+    target, build, editor = paths(root, platform.system())
+    folder = Path(tempfile.mkdtemp(prefix="ActorSync-"))
+    print("Test project and evidence:", folder, flush=True)
+    host = Host(folder)
+    file = project(folder, host.port)
+    subprocess.run([str(build), "ProbeEditor", target, "Development",
+                    f"-Project={file}", "-WaitMutex"], check=True)
+    command = [str(editor), str(file), "-unattended", "-NullRHI", "-nosound", "-NoSplash"]
+    report = folder / "automation"
+    subprocess.run([*command, f"-ActorSyncFixture={ROOT / 'fixtures/v1.json'}",
+                    "-ExecCmds=Automation RunTests ActorSync.Protocol.V1",
+                    "-TestExit=Automation Test Queue Empty", f"-ReportExportPath={report}"],
+                   check=True, timeout=900)
+    verify_report(report)
+    with host:
+        with game(command, folder, 1) as observe:
+            first = host.until(lambda s: s["sequence"] >= 3, 240)
+            observe("outbound")
+            delivered = host.until(lambda s: s["deliveries"] == ["shipment-1"], 45)
+            assert delivered["reports"] == 1
+            host.ask("mission")
+            observe("return")
+        last = host.until(lambda s: not s["connected"])
+        assert last["owner"] == "physics"
+        motion = last["ship"]["motion"]
+        assert abs(motion["v"][0] - 10) < .01
+        recovered = host.until(lambda s: s["owner"] == "host")
+        pose = recovered["ship"]["motion"]
+        expected = motion["p"][0] + motion["v"][0] * (pose["at"] - motion["at"]) / 1000
+        assert abs(pose["p"][0] - expected) <= .01
+        with game(command, folder, 2) as observe:
+            second = host.until(lambda s: s["sequence"] >= 3, 240)
+            assert observe("return") >= pose["p"][0] - .01
+            assert second["session"] != first["session"]
+            assert second["count"] == 1 and second["deliveries"] == ["shipment-1"]
+            assert second["reports"] == 1 and second["rejections"] == 0
+        evidence = dict(first=first, last=last, recovered=recovered, second=second)
+        (folder / "result.json").write_text(json.dumps(evidence, indent=2))
+    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit and re-entry")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("This suite requires enabled assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("engine", type=Path, help="Unreal installation directory containing Engine")
+    run(parser.parse_args().engine.resolve())

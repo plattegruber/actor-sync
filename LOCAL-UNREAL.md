@@ -1,0 +1,35 @@
+# Verify on your own Unreal installation
+
+Use a local machine with the Unreal Editor and the C++ toolchain required by that installed engine version. The test also needs Python 3.10 or newer and Elixir 1.18 with Erlang/OTP 27 on PATH. No third-party Python or Mix packages are needed. The original target was UE 5.5. Compatibility with other versions, including 5.9, is unverified.
+
+Extract the ZIP into a short local path. Open a terminal in the extracted folder containing mix.exs. Close any running instances of this test project. You can leave your own game projects untouched. Do not run the cloud demo for this check. The runner starts its own local service.
+
+## Windows PowerShell
+
+Replace the example engine location with the folder containing the Engine subdirectory. Install the Visual Studio C++ game development workload and Windows SDK required by your Unreal installation first.
+
+```powershell
+mix --version
+py -3 --version
+py -3 test/engine.py "C:\Program Files\Epic Games\UE_5.9"
+```
+
+## Linux or macOS
+
+Use the actual installation directory on your machine.
+
+```sh
+mix --version
+python3 --version
+python3 test/engine.py "/path/to/Unreal"
+```
+
+## What the runner does
+
+It prints the path to a new temporary test folder, copies the plugin and a minimal C++ project there, and builds the Development Editor target. It runs the shared fixture through Unreal Automation and requires a report containing exactly one successful ActorSync.Protocol.V1 test. The first build and shader initialization may take time.
+
+It then launches a headless standalone game on the engine's Entry map. A game module counts vessel Actors, observes their movement, and requests a single cargo delivery. The runner checks host checkpoints and the shipment ledger, changes the mission from Elixir, and waits for the Actor to observe the change. **It force-terminates only the game processes it starts.** The service must resume from the checkpoint within 1 cm of the constant-velocity reference. A fresh game session must see a moving owner with the changed mission and only one delivery. The test leaves its temporary project and logs on disk.
+
+Success requires an exit code of zero, the final PASS line and a new result.json inside that run's printed folder. A missing prerequisite, build error, missing report, timeout or interrupted process provides no pass. Keep the first error, the engine version from Engine/Build/Build.version, automation/index.json, flight-1.log, flight-2.log and result.json as available. Review logs for private paths or identifiers before sharing. The generated folder may be removed after preserving the evidence.
+
+This run does not cover every scenario. It uses NullRHI and local TCP. Complete the remaining real-peer rows in [the verification matrix](docs/checks.md), including rendering, PIE, streaming, a real tow, partitions and frame stalls. Never use the public demo credential for a production deployment.
