@@ -3,7 +3,8 @@ defmodule ActorSync.World do
   import ActorSync.Motion
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: opts[:name])
   defp uid, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
-  defp now(s), do: s.clock.()
+  defp now(%{rate: rate} = s) when rate == 1, do: s.clock.()
+  defp now(s), do: s.epoch + round((s.clock.() - s.epoch) * s.rate)
   defp mono(s), do: s.mono.()
   defp check(true, _), do: :ok
   defp check(_, reason), do: throw({:reject, reason})
@@ -74,6 +75,8 @@ defmodule ActorSync.World do
       )
 
     true = id?(s.world) and Map.get(d, :world, s.world) == s.world
+    true = is_number(s.rate) and s.rate >= 0
+    s = Map.put(s, :epoch, s.clock.())
     d = Map.put(d, :world, s.world)
 
     true =

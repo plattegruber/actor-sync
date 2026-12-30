@@ -663,4 +663,53 @@ defmodule SessionTest do
     assert ActorSync.status(Demo.World).owners["ship"] == :physics
     sync(a)
   end
+
+  @tag :reported
+  test "ready session survives until the advertised twenty-second ping", %{opts: opts} do
+    stop_supervised!(ActorSync)
+
+    real =
+      opts |> Keyword.drop([:clock, :mono]) |> Keyword.merge(heartbeat: 20_000, lease: 65_000)
+
+    start_supervised!({ActorSync, real})
+    {c, _} = ready()
+    assert {:error, :timeout} = :gen_tcp.recv(elem(c, 0), 0, 20_000)
+    sync(c)
+  end
+
+  @tag :reported
+  test "delivery requires a checkpoint under this grant", %{time: t, path: path} do
+    Agent.update(t, fn _ -> 6000 end)
+    {c, _} = ready()
+    g = grant(c)
+    assert x(ship()) == 160
+
+    event = %{
+      "entity_id" => "ship",
+      "name" => "cargo_arrived",
+      "args" => %{"shipment_id" => "shipment-1"},
+      "token" => g["token"],
+      "at" => 6000
+    }
+
+    send_msg(c, "event", Map.put(event, "id", "early"))
+    assert read(c, "committed")["result"] == "denied"
+    assert Map.get(Demo.load(path), :deliveries, []) == []
+    send_msg(c, "sample", sample(g, 1))
+    send_msg(c, "event", Map.put(event, "id", "late"))
+    assert read(c, "committed")["result"] == "delivered"
+    assert Demo.load(path).deliveries == ["shipment-1"]
+  end
+
+  @tag reported: true, rate: 4
+  test "4x advances motion while the lease runs at real speed", %{time: t} do
+    {c, _} = ready()
+    Agent.update(t, fn _ -> 1000 end)
+    assert x(ship()) == 140
+    assert ship()["motion"]["at"] == 4000
+    Agent.update(t, fn _ -> 2000 end)
+    sync(c)
+    send_msg(c, "acquire", %{"group" => "flight", "rev" => 0})
+    assert read(c, "error")["reason"] == "not_ready"
+  end
 end

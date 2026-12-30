@@ -48,7 +48,9 @@ defmodule ActorSync.Listener do
     accept(listener, name, tasks)
   end
 
-  defp loop(socket, name, start, count) do
+  # Only unauthenticated connections need a local timeout. The world
+  # enforces the negotiated session lease once it starts the snapshot.
+  defp loop(socket, name, start, count, timeout \\ 15_000) do
     :ok = :inet.setopts(socket, active: :once)
 
     receive do
@@ -59,7 +61,7 @@ defmodule ActorSync.Listener do
         with true <- count < 500,
              {:ok, msg} when is_map(msg) <- JSON.decode(line),
              :ok <- GenServer.call(name, {:wire, msg}) do
-          loop(socket, name, start, count + 1)
+          loop(socket, name, start, count + 1, timeout)
         else
           _ -> :gen_tcp.close(socket)
         end
@@ -80,16 +82,16 @@ defmodule ActorSync.Listener do
             do: exit(:normal)
         end)
 
-        loop(socket, name, start, count)
+        loop(socket, name, start, count, :infinity)
 
       {:write, packet} ->
         if IO.iodata_length(packet) <= 65536 and :gen_tcp.send(socket, packet) == :ok,
-          do: loop(socket, name, start, count)
+          do: loop(socket, name, start, count, timeout)
 
       _ ->
         :ok
     after
-      15000 -> :ok
+      timeout -> :ok
     end
   end
 end

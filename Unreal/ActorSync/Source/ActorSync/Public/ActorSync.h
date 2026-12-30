@@ -105,6 +105,7 @@ private:
     TMap<FString,FSyncLease> Leases;
     TMap<FString,FString> Requested;
     TSet<FString> Paused;
+    TSet<FString> Unavailable;
     TMap<FString,FTransform> Targets;
     TMap<FString,TSet<FString>> Members;
     void IndexGroups();

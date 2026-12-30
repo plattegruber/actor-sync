@@ -75,6 +75,7 @@ defmodule Demo do
     cond do
       id != "ship" or shipment != "shipment-1" -> {d, "denied"}
       shipment in deliveries -> {d, "delivered"}
+      d.grants[e["group"]].seq == 0 -> {d, "denied"}
       e["fields"]["mission"] != "outbound" or hd(e["motion"]["p"]) < 150 -> {d, "denied"}
       true -> {Map.put(d, :deliveries, [shipment | deliveries]), "delivered"}
     end

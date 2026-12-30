@@ -215,6 +215,7 @@ void UActorSyncWorld::Disconnect()
     Staged.Empty();
     Requested.Empty();
     Paused.Empty();
+    Unavailable.Empty();
     Staging=false;
     TArray<FString> Ids;
     Bindings.GetKeys(Ids);
@@ -272,8 +273,19 @@ void UActorSyncWorld::Drop(const FString& Id)
 }
 void UActorSyncWorld::IndexGroups()
 {
+    auto Previous=MoveTemp(Members);
     Members.Empty();
     for (const auto& E:Entities) Members.FindOrAdd(GroupFor(E.Key)).Add(E.Key);
+
+    // Retry only when the visible member IDs change. Reconciliation also
+    // runs on unrelated updates and component registration at the same rev.
+    for (auto It=Unavailable.CreateIterator(); It; ++It)
+    {
+        const auto* Before=Previous.Find(*It);
+        const auto* After=Members.Find(*It);
+        if (!Before || !After || Before->Num()!=After->Num() || !After->Includes(*Before))
+            It.RemoveCurrent();
+    }
 }
 void UActorSyncWorld::Reconcile()
 {
@@ -349,7 +361,7 @@ void UActorSyncWorld::TryAcquire()
     }
     for (const auto& Group:Groups)
     {
-        if (Missing.Contains(Group) || Requested.Contains(Group) || Leases.Contains(Group) || Paused.Contains(Group)) continue;
+        if (Missing.Contains(Group) || Requested.Contains(Group) || Leases.Contains(Group) || Paused.Contains(Group) || Unavailable.Contains(Group)) continue;
         auto M=ActorWire::Message(TEXT("acquire"));
         M->SetStringField(TEXT("group"),Group);
         M->SetNumberField(TEXT("rev"),Cursor.Revision());
@@ -408,6 +420,7 @@ void UActorSyncWorld::Checkpoint(const FString& Group, bool Final)
 void UActorSyncWorld::Resume(const FString& Group)
 {
     Paused.Remove(Group);
+    Unavailable.Remove(Group);
     if (!Staging && Status==TEXT("ready")) TryAcquire();
 }
 void UActorSyncWorld::Release(const FString& Group)
@@ -495,6 +508,7 @@ void UActorSyncWorld::Handle(const Json& M)
                 const FString Group=*Key;
                 Requested.Remove(Group);
                 if (Reason==TEXT("stale_baseline")) TryAcquire();
+                else if (Reason==TEXT("unavailable")) Unavailable.Add(Group);
                 else Paused.Add(Group);
             }
             return;

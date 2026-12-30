@@ -11,6 +11,7 @@ class FProbeModule : public FDefaultGameModuleImpl
     FDelegateHandle Handle;
     double Next = 0.;
     bool Reported = false;
+    double OwnerSince = 0.;
 
     void Observe(UWorld* World, ELevelTick, float)
     {
@@ -21,8 +22,10 @@ class FProbeModule : public FDefaultGameModuleImpl
         double X = 0.;
         for (TActorIterator<AActorSyncVessel> It(World); It; ++It)
         {
+            auto* Component = It->FindComponentByClass<UActorSyncComponent>();
+            if (Component && Component->PersistentId == TEXT("tow")) continue;
             ++Count;
-            Sync = It->FindComponentByClass<UActorSyncComponent>();
+            Sync = Component;
             X = It->GetActorLocation().X / 100.;
         }
         if (Count > 1)
@@ -32,7 +35,10 @@ class FProbeModule : public FDefaultGameModuleImpl
         }
         if (!Sync || !Sync->Bound || !Sync->PhysicsOwner || Sync->PersistentId != TEXT("ship")) return;
         UE_LOG(LogTemp, Display, TEXT("PROBE_OWNER %s %.6f"), *Sync->Mission, X);
-        if (X >= 155. && !Reported && Sync->Mission == TEXT("outbound"))
+        // Allow the first 10 Hz checkpoint to reach the demo even if the
+        // journey passed the destination while the editor was starting.
+        if (OwnerSince == 0.) OwnerSince = FPlatformTime::Seconds();
+        if (FPlatformTime::Seconds() - OwnerSince >= 1. && X >= 155. && !Reported && Sync->Mission == TEXT("outbound"))
         {
             Reported = !Sync->CargoArrived(TEXT("shipment-1")).IsEmpty();
         }

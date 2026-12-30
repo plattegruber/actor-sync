@@ -35,6 +35,7 @@ defmodule Driver do
       ship: s.entities["ship"],
       count: map_size(s.entities),
       rejections: s.rejections,
+      members: get_in(d, [:grants, "flight", :ids]) || [],
       sequence: get_in(d, [:grants, "flight", :seq]) || 0,
       deliveries: Map.get(d, :deliveries, []),
       pending: length(d.pending),
@@ -44,13 +45,39 @@ defmodule Driver do
 end
 
 [path, port] = System.argv()
-{:ok, _} = ActorSync.start_link(Demo.options(path, port: String.to_integer(port), host: Driver))
+
+{:ok, _} =
+  ActorSync.start_link(
+    Demo.options(path,
+      port: String.to_integer(port),
+      host: Driver,
+      interest: fn e -> e["fields"]["mission"] != "hidden" end
+    )
+  )
+
 Driver.reply(%{listening: true})
 
 for line <- IO.stream(:stdio, :line) do
   case String.trim(line) do
     "status" ->
       Driver.reply(Driver.status(path))
+
+    "hide_tow" ->
+      ship = ActorSync.status(Demo.World).entities["ship"]
+
+      tow =
+        ship
+        |> Map.put("entity_id", "tow")
+        |> put_in(["fields", "mission"], "hidden")
+        |> update_in(["motion", "p"], fn [x, y, z] -> [x, y + 20, z] end)
+
+      :ok = ActorSync.put(Demo.World, tow)
+      Driver.reply(%{hidden: true})
+
+    "reveal_tow" ->
+      tow = ActorSync.status(Demo.World).entities["tow"]
+      :ok = ActorSync.put(Demo.World, put_in(tow, ["fields", "mission"], "return"))
+      Driver.reply(%{revealed: true})
 
     "mission" ->
       ship = ActorSync.status(Demo.World).entities["ship"]

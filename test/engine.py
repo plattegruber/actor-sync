@@ -1,4 +1,4 @@
-"""Build a disposable project and verify two real standalone Unreal sessions."""
+"""Build a disposable project and verify three real standalone Unreal sessions."""
 import argparse
 from contextlib import contextmanager
 import json
@@ -112,9 +112,21 @@ def run(root):
             assert second["session"] != first["session"]
             assert second["count"] == 1 and second["deliveries"] == ["shipment-1"]
             assert second["reports"] == 1 and second["rejections"] == 0
-        evidence = dict(first=first, last=last, recovered=recovered, second=second)
+        host.until(lambda s: not s["connected"] and s["owner"] == "host")
+        assert host.ask("hide_tow") == {"hidden": True}
+        with game(command, folder, 3) as observe:
+            hidden = host.until(lambda s: s["rejections"] >= 1, 240)
+            assert hidden["owner"] == "host" and hidden["rejections"] == 1
+            assert host.ask("reveal_tow") == {"revealed": True}
+            coupled = host.until(lambda s: s["sequence"] >= 3)
+            observe("return")
+            assert coupled["session"] == hidden["session"]
+            assert sorted(coupled["members"]) == ["ship", "tow"]
+            assert coupled["rejections"] == 1
+        evidence = dict(first=first, last=last, recovered=recovered, second=second,
+                        hidden=hidden, coupled=coupled)
         (folder / "result.json").write_text(json.dumps(evidence, indent=2))
-    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit and re-entry")
+    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, re-entry and group visibility retry")
 
 
 if __name__ == "__main__":
