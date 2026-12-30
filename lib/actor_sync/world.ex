@@ -149,6 +149,7 @@ defmodule ActorSync.World do
     true =
       s.heartbeat > 0 and s.lease >= 3 * s.heartbeat and s.interval > 0 and s.interval < s.lease
 
+    s = Map.put(s, :max_groups, Listener.max_groups(s.interval, s.heartbeat))
     # Fail before the first save or grant recovery, even for an empty world.
     bytes = max_welcome_bytes(s)
     limit = Listener.max_line()
@@ -317,6 +318,7 @@ defmodule ActorSync.World do
       "schemas" => versions(s),
       "field_bindings" => Fields.manifest(s.types),
       "max_line" => Listener.max_line(),
+      "max_groups" => s.max_groups,
       "poses" => s.poses
     })
   end
@@ -361,6 +363,8 @@ defmodule ActorSync.World do
        rev: s.d.rev,
        entities: entities,
        owners: owners,
+       max_groups: s.max_groups,
+       active_groups: map_size(s.d.grants),
        field_owners: Map.new(entities, fn {id, e} -> {id, Fields.owners(s, e)} end),
        rejections: s.rejections,
        resyncs: s.resyncs,
@@ -430,13 +434,20 @@ defmodule ActorSync.World do
       {:reject, reason} ->
         ref = if id?(m["id"]), do: m["id"], else: ""
 
-        write(
-          pid,
-          envelope(if(pid == s.peer, do: s, else: %{s | session: ""}), "error", %{
-            "ref" => ref,
-            "reason" => to_string(reason)
-          })
-        )
+        error = %{"ref" => ref, "reason" => to_string(reason)}
+
+        error =
+          if reason == :capacity do
+            Map.merge(error, %{
+              "max_groups" => s.max_groups,
+              "interval" => s.interval,
+              "group" => m["group"]
+            })
+          else
+            error
+          end
+
+        write(pid, envelope(if(pid == s.peer, do: s, else: %{s | session: ""}), "error", error))
 
         s.observe.(:reject, reason)
         {:reply, :ok, %{s | rejections: s.rejections + 1}}
@@ -596,6 +607,8 @@ defmodule ActorSync.World do
     check(s.ready == true and s.rate == 1, :not_ready)
     check(m["rev"] === s.d.rev, :stale_baseline)
     check(is_nil(s.d.grants[group]), :busy)
+    check(id?(group), :unavailable)
+    check(map_size(s.d.grants) < s.max_groups, :capacity)
     group_rows = Enum.filter(s.d.entities, fn {_, e} -> e["group"] == group end)
     # A just-released pose may lead the server by the permitted clock skew.
     # Regrant every body at the latest common boundary, never before it.

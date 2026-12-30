@@ -1,7 +1,15 @@
 defmodule ActorSync.Listener do
   use GenServer
   @max_line 65_536
+  @messages_per_second 500
   def max_line, do: @max_line
+
+  # All groups may send on the same frame. Reserve traffic for pings,
+  # acquisitions, commands and events, and bound a burst to half the queue.
+  def max_groups(interval, heartbeat) do
+    samples = min(400, max(0, @messages_per_second - 90 - ceil(1000 / heartbeat)))
+    min(128, div(samples, ceil(1000 / interval)))
+  end
 
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
@@ -60,7 +68,7 @@ defmodule ActorSync.Listener do
         now = System.monotonic_time(:millisecond)
         {start, count} = if now - start >= 1000, do: {now, 0}, else: {start, count}
 
-        with true <- count < 500,
+        with true <- count < @messages_per_second,
              {:ok, msg} when is_map(msg) <- JSON.decode(line),
              :ok <- GenServer.call(name, {:wire, msg}) do
           loop(socket, name, start, count + 1, timeout)

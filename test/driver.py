@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Host:
-    def __init__(self, folder, tank=False, mounted=False, siblings=False):
+    def __init__(self, folder, tank=False, mounted=False, siblings=False, fleet_ms=None):
+        self.fleet_ms = fleet_ms
         self.siblings = siblings
         self.mounted = mounted or siblings
         self.tank = tank or self.mounted
@@ -31,9 +32,10 @@ class Host:
         if not mix:
             raise RuntimeError("Add Elixir 1.18 and OTP 27 to PATH first.")
         mode = "siblings" if self.siblings else "mounted" if self.mounted else "tank"
+        args = ["fleet", str(self.fleet_ms)] if self.fleet_ms else [mode] if self.tank else []
         self.process = subprocess.Popen(
             [mix, "run", "test/driver.exs", str(self.path), str(self.port),
-             *([mode] if self.tank else [])],
+             *args],
             cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True, encoding="utf8", errors="replace",
         )

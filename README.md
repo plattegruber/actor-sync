@@ -22,6 +22,7 @@ python3 test/test_engine_driver.py
 python3 test/faults.py
 python3 test/tank.py
 python3 test/latency.py
+python3 test/capacity.py
 mix run --no-halt examples/run.exs
 ```
 
@@ -85,5 +86,5 @@ Data-backed and registered processes publish through the same put API. A replace
 
 - The demo models constant linear velocity and grounded or sleeping bodies in world frame 0. It does not model tow constraints, angular integration or a general mission engine. The sample host approves Cargo Arrived for shipment-1 only from ship on its outbound mission after an accepted checkpoint under the current grant reaches X ≥ 150 m. The host records at most one delivery for that shipment, even across event IDs. Late reports enter manual reconciliation. No gameplay completion is inferred on fallback.
 - The plugin supports explicit Actor property bindings. The example game provides the vessel properties, command handler and event wrappers. Unavailable classes stay pending. There is no read-only observer role.
-- Active grants require full-group checkpoints fitting one line. The server allows 16 connections and 500 incoming messages per second per connection. Large numbers of independent groups require further batching. The demo synchronously replaces the whole state file on each mutation. Use transactional host storage for production and define retention for deduplication records.
+- Active grants require full-group checkpoints fitting one line. The server allows 16 connections and 500 incoming messages per second per connection. The host reserves room for control messages. At the default heartbeat, 100 ms permits 40 independent grants and 200 ms permits 80. Check `ActorSync.status(server).max_groups` and `.active_groups` or Unreal's **Max Groups** and **Deferred Groups**. Excess groups stay with Elixir until a slot opens. Choose the cadence to fit the workload and keep unrelated actors in separate groups. The demo synchronously replaces the whole state file on each mutation. Use transactional host storage for production and define retention for deduplication records.
 - The outbox uses local files, synchronous disk writes and a single active sender. Network waits and JSON parsing run on a worker. Asset loading and object creation still run on the game thread. Long stalls, level streaming and real physics need validation in the engine.

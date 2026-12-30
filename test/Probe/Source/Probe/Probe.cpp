@@ -19,6 +19,7 @@ class FProbeModule : public FDefaultGameModuleImpl
     bool RequestedRefill = false;
     double OwnerSince = 0.;
     bool Siblings = false;
+    bool Fleet = false;
     TWeakObjectPtr<AActor> ObservedMount;
     double MountedStartX = 0.;
 
@@ -26,6 +27,22 @@ class FProbeModule : public FDefaultGameModuleImpl
     {
         if (!World || !World->IsGameWorld() || FPlatformTime::Seconds() < Next) return;
         Next = FPlatformTime::Seconds() + .2;
+        if (Fleet)
+        {
+            TSet<FString> Ids;
+            int32 Owners = 0;
+            for (TActorIterator<AActorSyncVessel> It(World); It; ++It)
+            {
+                if (!It->Sync->Bound) continue;
+                const FString& Id = It->Sync->PersistentId;
+                if (Ids.Contains(Id)) UE_LOG(LogTemp, Error, TEXT("PROBE_DUPLICATE %s"), *Id);
+                Ids.Add(Id);
+                if (It->Sync->PhysicsOwner) ++Owners;
+            }
+            if (const auto* Service = World->GetSubsystem<UActorSyncWorld>())
+                UE_LOG(LogTemp, Display, TEXT("PROBE_FLEET %d %d %d"), Ids.Num(), Owners, Service->DeferredGroups);
+            return;
+        }
         TSet<FString> TankIds;
         AFuelTank* First = nullptr;
         AFuelTank* Second = nullptr;
@@ -119,6 +136,7 @@ class FProbeModule : public FDefaultGameModuleImpl
 public:
     virtual void StartupModule() override
     {
+        Fleet = FParse::Param(FCommandLine::Get(), TEXT("ProbeFleet"));
         Siblings = FParse::Param(FCommandLine::Get(), TEXT("ProbeSiblings"));
         auto* Settings = GetMutableDefault<UActorSyncSettings>();
         Settings->Classes.Add(TEXT("vessel"), TSoftClassPtr<AActor>(AActorSyncVessel::StaticClass()));

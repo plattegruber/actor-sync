@@ -30,6 +30,12 @@ Opening the store with a different rate returns `rate_mismatch` before writing. 
 
 Older stores without this mapping initialize it once using the wall clock at first upgraded startup. Prior non-unit elapsed time cannot be reconstructed from a missing origin. If the old reference instants are known, include them in the application storage migration before opening the store. Preserve the complete host state on every save.
 
+## Grant capacity
+
+Welcome advertises `max_groups`. This limits simultaneous independent groups, including pending final releases. A group with multiple bodies and attached children consumes one slot. Each acquired group sends one sample per interval. For a 500 message/s connection, the sample budget is the smaller of 400 and the space left after reserving 90 control messages and `ceil(1000 / heartbeat_ms)` pings per second. Divide by `ceil(1000 / interval_ms)` and round down. Clamp the result to 0–128 groups to bound simultaneous queue bursts. A zero limit allows host-only motion.
+
+An excess acquire returns an error with reason `capacity`, ref, group, interval and max_groups. It leaves the other grants and the connection intact. Unreal counts in-flight requests, sends at most 16 new acquisitions per 250 ms and defers excess groups locally until a slot opens. The subsystem reports Deferred Groups and emits a capacity notice. Stalled grants still expire. The 500-message limit remains in force for clients that exceed the combined traffic budget. Storage latency, bandwidth and unusually heavy event traffic can impose tighter limits.
+
 ## Wire details
 
 All messages use the envelope above, including errors. The normative peer examples are in [the independent client](../examples/smoke.py) and [v1 fixture](../fixtures/v1.json). Sequence numbers start at 1. Session and grant tokens are random 144-bit base64url strings. Names and IDs compare exactly, with no normalization. Each endpoint is scoped to one world. A key authenticates that world's single physics role. The plugin accepts only the configured classes. Only registered typed arguments and full eight-key motion objects are valid writes. Finite vector entries must have absolute magnitude below 10^15 and quaternion squared length must differ from 1 by less than 10^-5.
@@ -37,7 +43,7 @@ All messages use the envelope above, including errors. The normative peer exampl
 | Kind | Fields beyond the envelope | Handling |
 |---|---|---|
 | hello | key, role, schemas, optional poses boolean | The server requires each configured type at its declared integer schema version. Other offered types are ignored. |
-| welcome | ref, lease, heartbeat, interval, at, schemas, max_line, poses | Establishes session. No implicit grant. |
+| welcome | ref, lease, heartbeat, interval, at, schemas, max_line, max_groups, poses | Establishes session. No implicit grant. |
 | begin / item / end | rev, count / entity / rev | One item per line. The receiver must reject duplicate IDs and incomplete snapshots. Discard partial stages. Echo the end id as ref in ready. |
 | ready / refresh | ref / none | Refresh replaces the set. Release active groups first, or reconnect. |
 | put / delete / leave / cursor | rev plus entity / entity_id / entity_id / nothing | Leave is reversible. Cursor advances past a hidden change. Deletion reserves the ID forever. |

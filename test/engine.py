@@ -72,7 +72,7 @@ def game(command, folder, run):
     try:
         start = 0
 
-        def observed(mission, tank, timeout=30, mark=False, fresh_mount=False):
+        def observed(mission=None, tank=None, timeout=30, mark=False, fresh_mount=False, fleet=None):
             nonlocal start
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
@@ -85,6 +85,14 @@ def game(command, folder, run):
                 # Ignore old observations after the host restart. Keep
                 # checking the entire log for invariant violations.
                 recent = text[start:]
+                if fleet is not None:
+                    counts = re.findall(r"PROBE_FLEET (\d+) (\d+) (\d+)", recent)
+                    if counts and tuple(map(int, counts[-1])) == fleet:
+                        if mark:
+                            start = len(text)
+                        return
+                    time.sleep(.25)
+                    continue
                 mount_log = recent if fresh_mount else text
                 if "-ProbeMounted" in command and not all(
                         f"PROBE_MOUNT {phase}" in mount_log for phase in ("moving_host", "granted")):
@@ -97,6 +105,8 @@ def game(command, folder, run):
                         start = len(text)
                     return float(xs[0])
                 time.sleep(.25)
+            if fleet is not None:
+                raise TimeoutError(f"Expected bound, owned and deferred counts {fleet} in {log}")
             raise TimeoutError(f"No moving owner with mission {mission} in {log}")
         yield observed
     finally:
@@ -202,6 +212,28 @@ def delayed_game(command, folder, project_file):
             config.write_text(original)
 
 
+def fleet_game(command, folder, port, run, interval, owners):
+    # Independent handoffs, identical game and geometry, only the cadence changes.
+    host = Host(folder, fleet_ms=interval)
+    host.port = port
+    with host, game([*command, "-ProbeFleet"], folder, run) as observe:
+        first = host.until(lambda s: s["owners"] == owners and s["minimum"] >= 1, 240)
+        expected = (60, owners, 60 - owners)
+        observe(fleet=expected, mark=True)
+        deadline = time.monotonic() + 14
+        while True:
+            last = host.ask()
+            assert last["session"] == first["session"] and last["connected"], last
+            assert last["owners"] == owners and last["count"] == 60, last
+            assert last["queue"] < 256 and last["rejections"] == 0, last
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(.25)
+        assert last["minimum"] >= first["minimum"] + 9000 // interval
+        observe(fleet=expected)
+    return dict(interval=interval, first=first, last=last)
+
+
 def run(root):
     target, build, editor = paths(root, platform.system())
     folder = Path(tempfile.mkdtemp(prefix="ActorSync-"))
@@ -285,8 +317,10 @@ def run(root):
     evidence["mounted"] = mounted_games(command, folder, host.port)
     evidence["siblings"] = sibling_game(command, folder, host.port)
     evidence["delayed"] = delayed_game(command, folder, file)
+    evidence["fleet"] = [fleet_game(command, folder, host.port, 8, 100, 40),
+                         fleet_game(command, folder, host.port, 9, 200, 60)]
     (folder / "result.json").write_text(json.dumps(evidence, indent=2))
-    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, valve fallback, live host restart, re-entry, group visibility retry mounted sibling recovery and delayed heartbeat replies")
+    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, valve fallback, live host restart, re-entry, group visibility retry mounted sibling recovery delayed heartbeat replies and fleet capacity")
 
 
 if __name__ == "__main__":

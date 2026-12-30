@@ -3,9 +3,31 @@ Code.require_file("../examples/demo.exs", __DIR__)
 # Fault injection stays in the test adapter. Neither the demo nor production
 # clients can trigger these barriers over the network.
 defmodule Driver do
-  defdelegate load(path), to: Demo
+  # A disposable in-memory store isolates transport cadence from disk latency.
+  def fleet(path) do
+    ship = Demo.load(path).entities["ship"]
+
+    entities =
+      Map.new(1..60, fn i ->
+        id = "body-#{i}"
+        e = %{ship | "entity_id" => id, "group" => id}
+        {id, put_in(e, ["motion", "p"], [100.0, i * 4.0, 0.0])}
+      end)
+
+    :ets.new(:fleet, [:named_table, :public])
+    :ok = save(:fleet, %{entities: entities})
+    :fleet
+  end
+
+  def load(:fleet), do: :ets.lookup_element(:fleet, :state, 2)
+  def load(path), do: Demo.load(path)
   defdelegate advance(e, t, why), to: Demo
   defdelegate report(d, m, mode), to: Demo
+
+  def save(:fleet, d) do
+    true = :ets.insert(:fleet, {:state, d})
+    :ok
+  end
 
   def save(path, d) do
     pause(path, "before")
@@ -23,6 +45,23 @@ defmodule Driver do
   end
 
   def reply(data), do: IO.puts("SYNC " <> JSON.encode!(data))
+
+  def status(:fleet) do
+    s = ActorSync.status(Demo.World)
+    seqs = Enum.map(load(:fleet).grants, fn {_, grant} -> grant.seq end)
+    {_, queue} = s.queue || {:message_queue_len, 0}
+
+    %{
+      connected: s.connected,
+      session: s.session,
+      owners: s.active_groups,
+      limit: s.max_groups,
+      count: map_size(s.entities),
+      queue: queue,
+      rejections: s.rejections,
+      minimum: Enum.min(seqs, fn -> 0 end)
+    }
+  end
 
   def status(path) do
     s = ActorSync.status(Demo.World)
@@ -55,8 +94,15 @@ end
 mounted = args in [["mounted"], ["siblings"]]
 tank = mounted or args == ["tank"]
 
+{store, interval} =
+  case args do
+    ["fleet", cadence] -> {Driver.fleet(path), String.to_integer(cadence)}
+    _ -> {path, 100}
+  end
+
 opts =
-  Demo.options(path,
+  Demo.options(store,
+    interval: interval,
     port: String.to_integer(port),
     host: Driver,
     interest: fn e -> e["fields"]["mission"] != "hidden" end
@@ -81,7 +127,7 @@ Driver.reply(%{listening: true})
 for line <- IO.stream(:stdio, :line) do
   case String.trim(line) do
     "status" ->
-      Driver.reply(Driver.status(path))
+      Driver.reply(Driver.status(store))
 
     "capture" ->
       deadline = ActorSync.status(Demo.World).at + 10_000

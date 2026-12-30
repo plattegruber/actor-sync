@@ -195,6 +195,9 @@ void UActorSyncWorld::Disconnect()
     Entities.Empty();
     Staged.Empty();
     Requested.Empty();
+    MaxGroups=DeferredGroups=0;
+    NextAcquire=0.;
+    RetryAcquire=false;
     Paused.Empty();
     Unavailable.Empty();
     Staging=false;
@@ -360,6 +363,9 @@ void UActorSyncWorld::Reconcile()
 void UActorSyncWorld::TryAcquire()
 {
     if (!Cursor.Ready() || Staging || Failed) return;
+    const double Now=TimeNow();
+    if (Now<NextAcquire) { RetryAcquire=true; return; }
+    RetryAcquire=false;
     TSet<FString> Groups, Missing;
     for (const auto& Pair:Entities)
     {
@@ -370,15 +376,26 @@ void UActorSyncWorld::TryAcquire()
         auto* C=Bindings.FindRef(Pair.Key).Get();
         if (!C || (!C->AttachedFields && !C->RequestPhysics) || Grounded) Missing.Add(Group);
     }
+    // Keep admission bursts within the control budget. Count in-flight
+    // acquires, without disturbing any already-granted group.
+    int32 Sent=0, Deferred=0;
     for (const auto& Group:Groups)
     {
         if (Missing.Contains(Group) || Requested.Contains(Group) || Leases.Contains(Group) || Paused.Contains(Group) || Unavailable.Contains(Group)) continue;
+        if (Leases.Num()+Requested.Num()>=MaxGroups) { ++Deferred; continue; }
+        if (Sent>=16) { RetryAcquire=true; break; }
+        ++Sent;
         auto M=ActorWire::Message(TEXT("acquire"));
         M->SetStringField(TEXT("group"),Group);
         M->SetNumberField(TEXT("rev"),Cursor.Revision());
         Requested.Add(Group,M->GetStringField(TEXT("id")));
         Send(M);
     }
+    if (Sent) NextAcquire=Now+.25;
+    const int32 Previous=DeferredGroups;
+    DeferredGroups=Deferred;
+    if (Deferred && Deferred!=Previous)
+        Reject(FString::Printf(TEXT("capacity: %d groups deferred, limit %d"),Deferred,MaxGroups));
 }
 
 double UActorSyncWorld::ServerTime() const
@@ -528,6 +545,7 @@ void UActorSyncWorld::Handle(const Json& M)
     {
         Session=Sid;
         Contracts=ActorSyncFields::Child(M,TEXT("field_bindings"));
+        if (!M->TryGetNumberField(TEXT("max_groups"),MaxGroups)) MaxGroups=MAX_int32;
         Heartbeat=M->GetNumberField(TEXT("heartbeat"))/1000.;
         Interval=M->GetNumberField(TEXT("interval"))/1000.;
         LeaseSeconds=M->GetNumberField(TEXT("lease"))/1000.;
@@ -540,16 +558,17 @@ void UActorSyncWorld::Handle(const Json& M)
     {
         FString Reason=M->GetStringField(TEXT("reason"));
         Reject(Reason);
-        if (Reason==TEXT("stale_baseline") || Reason==TEXT("unavailable") || Reason==TEXT("oversize"))
+        if (Reason==TEXT("stale_baseline") || Reason==TEXT("unavailable") || Reason==TEXT("oversize") || Reason==TEXT("capacity"))
         {
             const auto* Key=Requested.FindKey(M->GetStringField(TEXT("ref")));
             if (Key)
             {
                 const FString Group=*Key;
                 Requested.Remove(Group);
-                if (Reason==TEXT("stale_baseline")) TryAcquire();
-                else if (Reason==TEXT("unavailable")) Unavailable.Add(Group);
-                else Paused.Add(Group);
+                if (Reason==TEXT("unavailable")) Unavailable.Add(Group);
+                else if (Reason==TEXT("oversize")) Paused.Add(Group);
+                else if (Reason==TEXT("capacity")) MaxGroups=Leases.Num();
+                RetryAcquire=true;
             }
             return;
         }
@@ -789,6 +808,7 @@ void UActorSyncWorld::Tick(float DeltaTime)
         }
     }
     if (Status!=TEXT("ready")) return;
+    if (RetryAcquire && Now>=NextAcquire) TryAcquire();
     for (const auto& Pair:Targets)
     {
         auto* C=Bindings.FindRef(Pair.Key).Get();

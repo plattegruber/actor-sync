@@ -110,6 +110,8 @@ public:
     UPROPERTY(BlueprintReadOnly, Category="Sync") FString Session;
     UPROPERTY(BlueprintReadOnly, Category="Sync") FString LastError;
     UPROPERTY(BlueprintReadOnly, Category="Sync") int32 BindingCount = 0;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") int32 MaxGroups = 0;
+    UPROPERTY(BlueprintReadOnly, Category="Sync") int32 DeferredGroups = 0;
     UPROPERTY(BlueprintReadOnly, Category="Sync") float RoundTripMs = 0;
     UPROPERTY(BlueprintAssignable, Category="Sync") FSyncNotice OnStatus;
     UFUNCTION(BlueprintCallable, Category="Sync") void RequestCreation(const FString& RequestId, const FString& TypeKey);
@@ -138,6 +140,8 @@ private:
     void IndexGroups();
     FString Folder;
     TActorSyncHeartbeat<FString> Pings;
+    double NextAcquire=0.;
+    bool RetryAcquire=false;
     double NextTry=0, Backoff=.25, NextSend=0, NextPing=0, Offset=0, NextReport=0;
     double Heartbeat=1, Interval=.1, LeaseSeconds=5;
     FActorSyncCursor Cursor;

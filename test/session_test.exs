@@ -1101,6 +1101,67 @@ defmodule SessionTest do
     byte_size(line)
   end
 
+  @tag :capacity
+  test "reject only excess groups, reuse a release and expire a stalled writer", %{
+    opts: opts,
+    time: clock
+  } do
+    assert ActorSync.Listener.max_groups(100, 1000) == 40
+    assert ActorSync.Listener.max_groups(200, 1000) == 80
+    assert ActorSync.Listener.max_groups(1, 1000) == 0
+    # Use a fast interval to exercise the transition with a small fixture.
+    stop_supervised!(ActorSync)
+    start_supervised!({ActorSync, Keyword.put(opts, :interval, 10)})
+
+    for i <- 1..4 do
+      id = "actor-#{i}"
+      :ok = ActorSync.put(Demo.World, %{ship() | "entity_id" => id, "group" => id})
+    end
+
+    {c, _} = ready()
+    state = ActorSync.status(Demo.World)
+    assert state.max_groups == 4
+    acquire = fn group -> send_msg(c, "acquire", %{"group" => group, "rev" => state.rev}) end
+
+    grants =
+      for group <- ["flight", "actor-1", "actor-2", "actor-3"] do
+        acquire.(group)
+        read(c, "grant")
+      end
+
+    acquire.("actor-4")
+
+    assert %{"reason" => "capacity", "group" => "actor-4", "max_groups" => 4, "interval" => 10} =
+             read(c, "error")
+
+    for g <- grants, do: send_msg(c, "sample", sample(g, 1))
+    sync(c)
+    full = ActorSync.status(Demo.World)
+    assert full.session == state.session and full.active_groups == 4
+    assert full.owners["actor-4"] == :host
+    assert {:message_queue_len, n} = full.queue
+    assert n < 32
+    [released | healthy] = grants
+    send_msg(c, "release", sample(released, 2))
+    read(c, "released")
+    acquire.("actor-4")
+    added = read(c, "grant")
+    Agent.update(clock, fn _ -> 4000 end)
+
+    for g <- healthy do
+      send_msg(c, "sample", sample(g, 2))
+    end
+
+    sync(c)
+    assert ActorSync.status(Demo.World).session == state.session
+    assert added["group"] == "actor-4"
+    # Heartbeats and the other groups cannot renew the stalled group.
+    Agent.update(clock, fn _ -> 5000 end)
+    expired = ActorSync.status(Demo.World)
+    refute expired.connected
+    assert expired.active_groups == 0
+  end
+
   @tag :catalog
   test "welcome preflight includes versions, escaped ref, envelope and LF", %{
     opts: opts,

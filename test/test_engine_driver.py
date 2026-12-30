@@ -97,6 +97,20 @@ class EngineDriverTest(unittest.TestCase):
                 log.write_text(text + pair + moving + ship + pair)
                 observe("outbound", "45.00 0 15.00 1", fresh_mount=True)
 
+    @patch("engine.subprocess.Popen")
+    def test_fleet_counts_require_fresh_matching_observations(self, popen):
+        popen.return_value.poll.return_value = None
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            log = root / "flight-8.log"
+            text = "PROBE_FLEET 60 40 20\n"
+            log.write_text(text)
+            with engine.game(["editor", "-ProbeFleet"], root, 8) as observe:
+                observe(fleet=(60, 40, 20), mark=True)
+                log.write_text(text + "PROBE_FLEET 60 0 0\n")
+                with self.assertRaises(TimeoutError):
+                    observe(fleet=(60, 40, 20), timeout=.05)
+
     def test_missing_engine_stops_before_build(self):
         with tempfile.TemporaryDirectory() as folder:
             for system in ["Windows", "Darwin", "Linux"]:
