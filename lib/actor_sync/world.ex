@@ -86,6 +86,19 @@ defmodule ActorSync.World do
   def terminate(_reason, s), do: :gen_tcp.close(s.listener)
 
   defp load_world(o) do
+    case prepare(o, o.host.load(o.store)) do
+      {:ok, s} ->
+        Process.send_after(self(), :tick, 50)
+        {:ok, recover(save(s, s.d), :restart)}
+
+      {:error, reason} ->
+        {:stop, reason}
+    end
+  end
+
+  # Shared startup and offline validation. Never bind, save, recover or schedule here.
+  @doc false
+  def prepare(o, data) do
     o = Map.update!(o, :types, &Fields.prepare/1)
 
     d =
@@ -99,7 +112,7 @@ defmodule ActorSync.World do
           released: %{},
           created: %{}
         },
-        o.host.load(o.store)
+        data
       )
 
     s =
@@ -135,22 +148,28 @@ defmodule ActorSync.World do
     d = %{d | entities: entities}
 
     for {id, e} <- d.entities do
-      unless valid_group?(e["group"]) do
-        raise ArgumentError, "stored entity #{id} has invalid group"
+      unless id?(id) and id == e["entity_id"] and valid_group?(e["group"]) do
+        throw({:invalid_store, id, :identity_or_group})
       end
 
       if child?(e) and not valid_child?(d.entities, e) do
-        raise ArgumentError, "stored child #{id} has incompatible parent, group or motion"
+        throw({:invalid_store, id, :invalid_parent})
+      end
+
+      unless child?(e) or valid?(e["motion"]) do
+        throw({:invalid_store, id, :motion})
       end
 
       schema = s.types[e["type"]]
 
-      unless schema && schema.version == e["schema"] && typed?(e["fields"], schema.fields) do
-        raise ArgumentError, "stored entity #{id} has incompatible fields for #{e["type"]}"
+      unless schema && schema.version === e["schema"] && typed?(e["fields"], schema.fields) do
+        throw({:invalid_store, id, :schema_or_fields})
       end
     end
 
-    true = id?(s.world) and Map.get(d, :world, s.world) == s.world
+    unless id?(s.world) and Map.get(d, :world, s.world) == s.world,
+      do: throw({:invalid_store, nil, :world})
+
     true = is_number(s.rate) and s.rate >= 0
     d = Map.put(d, :world, s.world)
 
@@ -163,21 +182,16 @@ defmodule ActorSync.World do
     limit = Listener.max_line()
 
     if bytes > limit do
-      {:stop,
+      {:error,
        {:welcome_too_large,
         [bytes: bytes, limit: limit, hint: "reduce registered types or field names"]}}
     else
-      case simulation_clock(s, d) do
-        {:ok, origin} ->
-          d = Map.put(d, :simulation_clock, origin)
-          s = Map.put(s, :d, d)
-          Process.send_after(self(), :tick, 50)
-          {:ok, recover(save(s, d), :restart)}
-
-        {:error, reason} ->
-          {:stop, reason}
+      with {:ok, origin} <- simulation_clock(s, d) do
+        {:ok, Map.put(s, :d, Map.put(d, :simulation_clock, origin))}
       end
     end
+  catch
+    {:invalid_store, _, _} = error -> {:error, error}
   end
 
   defp child?(e), do: Map.has_key?(e, "parent_id")

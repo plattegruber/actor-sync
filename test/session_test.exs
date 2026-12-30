@@ -808,6 +808,113 @@ defmodule SessionTest do
 
   @mounted_hello Map.put(@tank_hello, "attached_fields", 1)
 
+  defp tank_v2(opts) do
+    update_in(opts, [:types, "fuel_tank"], fn old ->
+      %{old | version: 2, fields: [{"temperature", :double, :elixir} | old.fields]}
+    end)
+  end
+
+  @tag :upgrade
+  test "offline migration is atomic and preserves mounted records and event deduplication",
+       %{opts: opts, path: path} do
+    v1 = add_tank(opts, Demo.Tank.mounted("ship"))
+    :ok = ActorSync.put(Demo.World, %{Demo.Tank.mounted("ship") | "entity_id" => "tank-2"})
+    :ok = ActorSync.put_fields(Demo.World, "tank-2", %{"fuel_liters" => 0})
+    {c, _} = ready(@mounted_hello)
+    g = grant(c)
+
+    event = %{
+      "id" => "snap",
+      "entity_id" => "ship",
+      "name" => "cable_snapped",
+      "at" => g["at"],
+      "token" => g["token"],
+      "args" => %{"cable_id" => "c"}
+    }
+
+    send_msg(c, "event", event)
+    assert read(c, "committed")["result"] == "recorded"
+    v2 = tank_v2(v1)
+    assert {:error, :world_running} = ActorSync.migrate(v2, %{}, :commit)
+    assert {:error, :outstanding_grants} = ActorSync.migrate(v2, %{})
+    send_msg(c, "release", Map.put(sample(g, 1), "properties", g["properties"]))
+    read(c, "released")
+    stop_supervised!(ActorSync)
+    original = File.read!(path)
+    before = Demo.load(path)
+    assert {:error, _} = start_supervised({ActorSync, v2})
+
+    assert {:error,
+            {:migration, [{"tank-1", {:missing_step, 1}}, {"tank-2", {:missing_step, 1}}]}} =
+             ActorSync.migrate(v2, %{})
+
+    fail = fn
+      "tank-1", f -> {:ok, Map.put(f, "temperature", 0)}
+      "tank-2", _ -> raise "private failure"
+    end
+
+    key = {"fuel_tank", 1}
+
+    assert {:error, {:migration, [{"tank-2", {:failed_step, 1}}]}} =
+             ActorSync.migrate(v2, %{key => fail}, :commit)
+
+    assert {:error, {:invalid_store, _, :schema_or_fields}} =
+             ActorSync.migrate(v2, %{key => {:defaults, %{"temperature" => "bad"}}}, :commit)
+
+    steps = %{
+      key => {:defaults, %{"temperature" => 21, "fuel_liters" => 55, "valve_actual_open" => true}}
+    }
+
+    assert {:ok, %{mode: :dry_run, changed: 2}} = ActorSync.migrate(v2, steps)
+    assert File.read!(path) == original
+    assert {:ok, %{mode: :commit, changed: 2}} = ActorSync.migrate(v2, steps, :commit)
+    migrated = Demo.load(path)
+    assert Map.delete(migrated, :entities) == Map.delete(before, :entities)
+    assert migrated.entities["ship"] == before.entities["ship"]
+
+    for id <- ["tank-1", "tank-2"] do
+      old = before.entities[id]
+
+      assert migrated.entities[id] == %{
+               old
+               | "fields" => Map.put(old["fields"], "temperature", 21),
+                 "schema" => 2
+             }
+    end
+
+    assert {:ok, %{changed: 0}} = ActorSync.migrate(v2, steps, :commit)
+
+    assert {:error, {:migration, [{_, :downgrade}, {_, :downgrade}]}} =
+             ActorSync.migrate(v1, steps, :commit)
+
+    for _ <- 1..2 do
+      start_supervised!({ActorSync, v2})
+      {next, rows} = ready(put_in(@mounted_hello, ["schemas", "fuel_tank"], 2))
+      assert Map.new(rows, &{&1["entity_id"], &1}) == migrated.entities
+      send_msg(next, "event", event)
+      assert read(next, "committed")["result"] == "recorded"
+      assert Demo.load(path).damage == ["c"]
+      stop_supervised!(ActorSync)
+    end
+  end
+
+  @tag :upgrade
+  test "version steps chain without skipping an intermediate conversion", %{
+    opts: opts,
+    path: path
+  } do
+    v3 = add_tank(opts) |> tank_v2() |> put_in([:types, "fuel_tank", :version], 3)
+    stop_supervised!(ActorSync)
+    steps = %{{"fuel_tank", 1} => {:defaults, %{"temperature" => 20}}}
+    assert {:error, {:migration, [{"tank-1", {:missing_step, 2}}]}} = ActorSync.migrate(v3, steps)
+    convert = fn _, f -> {:ok, Map.update!(f, "temperature", &(&1 + 273.15))} end
+
+    assert {:ok, %{changed: 1}} =
+             ActorSync.migrate(v3, Map.put(steps, {"fuel_tank", 2}, convert), :commit)
+
+    assert Demo.load(path).entities["tank-1"]["fields"]["temperature"] == 293.15
+  end
+
   @tag :regroup
   test "adapter defaults are resolved before interest checks and saved on load", %{
     opts: opts,

@@ -3,6 +3,13 @@ defmodule ActorSync do
   use Supervisor
   def start_link(options), do: Supervisor.start_link(__MODULE__, options)
 
+  @doc """
+  Validate an offline store upgrade. Pass :commit as the third argument to
+  save the whole validated snapshot once. The caller must hold exclusive
+  access to the store. See ActorSync.Migration for step definitions.
+  """
+  def migrate(opts, steps, mode \\ :dry_run), do: ActorSync.Migration.run(opts, steps, mode)
+
   def init(opts) do
     true = Keyword.fetch!(opts, :transport) in [:local_dev, :tls_tunnel]
     true = byte_size(Keyword.fetch!(opts, :key)) > 0
