@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from driver import Host, ROOT
+from latency import delayed_link
 
 
 def paths(root, name):
@@ -173,6 +174,34 @@ def sibling_game(command, folder, port):
     return dict(initial=initial, opened=opened, restored=restored, reopened=reopened)
 
 
+def delayed_game(command, folder, project_file):
+    store = folder / "delayed"
+    store.mkdir()
+    config = project_file.parent / "Config/DefaultGame.ini"
+    original = config.read_text()
+    with Host(store, mounted=True) as host, delayed_link(host.port) as port:
+        try:
+            config.write_text(re.sub(r"(?m)^Port=[0-9]+$", f"Port={port}", original))
+            with game([*command, "-ProbeMounted"], folder, 7) as observe:
+                first = host.until(lambda s: s["sequence"] >= 3, 240)
+                observe("outbound", "80.00 0")
+                assert host.ask("open_valve") == {"requested": True}
+                deadline = time.monotonic() + 20
+                while True:
+                    last = host.ask()
+                    assert last["connected"] and last["session"] == first["session"], last
+                    assert last["owner"] == "physics" and last["rejections"] == 0, last
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(.25)
+                assert last["sequence"] >= first["sequence"] + 120
+                assert last["tank"]["valve_actual_open"]
+                observe("outbound", "60.00 1")
+                return dict(first=first, last=last, one_way_delay_ms=560)
+        finally:
+            config.write_text(original)
+
+
 def run(root):
     target, build, editor = paths(root, platform.system())
     folder = Path(tempfile.mkdtemp(prefix="ActorSync-"))
@@ -255,8 +284,9 @@ def run(root):
                         rebound=rebound, reopened=reopened, hidden=hidden, coupled=coupled)
     evidence["mounted"] = mounted_games(command, folder, host.port)
     evidence["siblings"] = sibling_game(command, folder, host.port)
+    evidence["delayed"] = delayed_game(command, folder, file)
     (folder / "result.json").write_text(json.dumps(evidence, indent=2))
-    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, valve fallback, live host restart, re-entry, group visibility retry and mounted sibling recovery")
+    print("PASS Unreal fixture, single binding, motion, delivery, mission, forced exit, valve fallback, live host restart, re-entry, group visibility retry mounted sibling recovery and delayed heartbeat replies")
 
 
 if __name__ == "__main__":

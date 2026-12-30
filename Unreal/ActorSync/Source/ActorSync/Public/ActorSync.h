@@ -7,6 +7,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "Dom/JsonObject.h"
 #include "ActorSyncCursor.h"
+#include "ActorSyncHeartbeat.h"
 #include "ActorSync.generated.h"
 
 UCLASS(Config=Game, DefaultConfig, meta=(DisplayName="Actor Sync"))
@@ -135,8 +136,9 @@ private:
     TMap<FString,FTransform> Targets;
     TMap<FString,TSet<FString>> Members;
     void IndexGroups();
-    FString Folder, PingId;
-    double NextTry=0, Backoff=.25, NextSend=0, NextPing=0, SentPing=0, LastAck=0, Offset=0, NextReport=0;
+    FString Folder;
+    TActorSyncHeartbeat<FString> Pings;
+    double NextTry=0, Backoff=.25, NextSend=0, NextPing=0, Offset=0, NextReport=0;
     double Heartbeat=1, Interval=.1, LeaseSeconds=5;
     FActorSyncCursor Cursor;
     bool Started=false, Staging=false, Failed=false, Reconciling=false;

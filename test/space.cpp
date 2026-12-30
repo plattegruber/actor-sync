@@ -1,3 +1,4 @@
+#include "ActorSyncHeartbeat.h"
 #include "ActorSyncCursor.h"
 #include "ActorSyncSpace.h"
 #include <cassert>
@@ -12,6 +13,29 @@ int main() {
     assert(ActorSyncSpace::Velocity(speed,drift) == localSpeed);
     assert(ActorSyncSpace::LeaseSafe(1,0,expiry/1000));
     assert(!ActorSyncSpace::LeaseSafe(resume/1000,0,expiry/1000));
+
+    TActorSyncHeartbeat<int> pings;
+    double rtt = -1.;
+    pings.Reset(0.);
+    assert(pings.Track(1,0.) && pings.Track(2,1.));
+    assert(pings.Acknowledge(1,1.12,5.,rtt) && rtt==1.12);
+    assert(!pings.Acknowledge(1,1.13,5.,rtt));
+    assert(pings.Track(3,2.));
+    assert(pings.Acknowledge(2,2.12,5.,rtt) && rtt==1.12);
+    for (int i=3; i<=23; ++i) {
+        assert(pings.Track(i+1,i));
+        assert(pings.Acknowledge(i,i+.12,5.,rtt) && rtt>1.119 && rtt<1.121);
+    }
+    assert(pings.Safe(25.999,5.) && !pings.Safe(26.,5.));
+    assert(!pings.Acknowledge(24,26.,5.,rtt));
+    pings.Reset(27.);
+    assert(!pings.Acknowledge(24,27.1,5.,rtt));
+    assert(pings.Track(25,28.) && pings.Track(26,29.));
+    assert(pings.Acknowledge(26,29.1,5.,rtt));
+    assert(!pings.Acknowledge(25,29.2,5.,rtt) && pings.Safe(32.9,5.));
+    for (int i=0; i<64; ++i) assert(pings.Track(i,30.+.001*i));
+    assert(!pings.Track(64,30.1) && pings.Acknowledge(0,30.2,5.,rtt));
+    assert(pings.Track(64,30.3));
 
     using Delta = FActorSyncCursor::EDelta;
     FActorSyncCursor cursor;

@@ -11,4 +11,4 @@ f = data["moving_origin"]
 print(f["world_m"], f["origin_m"], f["local_cm"], f["world_mps"], f["origin_mps"],
       f["local_cmps"], data["partition"]["expires"], data["partition"]["return"])
 PY
-echo "C++ space, lease and snapshot cursor checks passed"
+echo "C++ space, heartbeat, lease and snapshot cursor checks passed"

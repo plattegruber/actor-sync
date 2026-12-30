@@ -185,6 +185,8 @@ void UActorSyncWorld::Disconnect()
     if (Link) Link->Stop=true;
     Link.Reset();
     Session.Empty();
+    Pings.Reset(0.);
+    RoundTripMs=0;
     Contracts.Reset();
     Cursor = FActorSyncCursor{};
     Targets.Empty();
@@ -643,7 +645,7 @@ void UActorSyncWorld::Handle(const Json& M)
         FString Request;
         if (!Requested.RemoveAndCopyValue(Group,Request) || Request!=M->GetStringField(TEXT("ref"))
             || !Bodies || !Cursor.Ready() || Staging || Paused.Contains(Group)
-            || !ActorSyncSpace::LeaseSafe(TimeNow(),LastAck,LeaseSeconds)) { Failed=true; return; }
+            || !Pings.Safe(TimeNow(),LeaseSeconds)) { Failed=true; return; }
         int32 Count=0;
         for (const auto& E:Entities)
         {
@@ -688,11 +690,13 @@ void UActorSyncWorld::Handle(const Json& M)
             TryAcquire();
         }
     }
-    else if (Kind==TEXT("pong") && M->GetStringField(TEXT("ref"))==PingId)
+    else if (Kind==TEXT("pong"))
     {
-        RoundTripMs=static_cast<float>((TimeNow()-SentPing)*1000.);
-        LastAck=SentPing;
-        Offset=M->GetNumberField(TEXT("at"))+RoundTripMs*.5-TimeNow()*1000.;
+        const double Received=TimeNow();
+        double Rtt=0.;
+        if (!Pings.Acknowledge(M->GetStringField(TEXT("ref")),Received,LeaseSeconds,Rtt)) return;
+        RoundTripMs=static_cast<float>(Rtt*1000.);
+        Offset=M->GetNumberField(TEXT("at"))+Rtt*500.-Received*1000.;
     }
     else if (Kind==TEXT("command"))
     {
@@ -757,11 +761,11 @@ void UActorSyncWorld::Tick(float DeltaTime)
         Hello->SetStringField(TEXT("role"),TEXT("physics"));
         Hello->SetStringField(TEXT("key"),Key);
         Send(Hello);
-        LastAck=Now;
+        Pings.Reset(Now);
         NextPing=Now;
         return;
     }
-    if (Link->Done || !ActorSyncSpace::LeaseSafe(Now,LastAck,LeaseSeconds) || Failed)
+    if (Link->Done || !Pings.Safe(Now,LeaseSeconds) || Failed)
     {
         Disconnect();
         return;
@@ -771,16 +775,18 @@ void UActorSyncWorld::Tick(float DeltaTime)
     {
         --Link->Incoming;
         Handle(Data);
-        if (Failed || !ActorSyncSpace::LeaseSafe(TimeNow(),LastAck,LeaseSeconds)) { Disconnect(); return; }
+        if (Failed || !Pings.Safe(TimeNow(),LeaseSeconds)) { Disconnect(); return; }
     }
     if (Session.IsEmpty()) return;
     if (Now>=NextPing)
     {
         auto Ping=ActorWire::Message(TEXT("ping"));
-        PingId=Ping->GetStringField(TEXT("id"));
-        SentPing=Now;
-        Send(Ping);
-        NextPing=Now+Heartbeat;
+        const double Sent=TimeNow();
+        if (Pings.Track(Ping->GetStringField(TEXT("id")),Sent))
+        {
+            Send(Ping);
+            NextPing=Sent+Heartbeat;
+        }
     }
     if (Status!=TEXT("ready")) return;
     for (const auto& Pair:Targets)
